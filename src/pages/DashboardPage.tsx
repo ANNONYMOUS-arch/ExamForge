@@ -1,0 +1,265 @@
+import React from 'react';
+import { ArrowRight, BookOpen, FileText, Upload } from 'lucide-react';
+import type {
+  ActivityEntry,
+  AppRoute,
+  DocumentRecord,
+  FreeUsageLimits,
+  QuestionSet,
+  UserProfile,
+} from '../types/domain';
+import { DemoNoticeBanner } from '../components/ui/DemoNoticeBanner';
+import { formatAcademicDate } from '../utils/formatters';
+
+interface DashboardPageProps {
+  profile: UserProfile;
+  documents: DocumentRecord[];
+  questionSets: QuestionSet[];
+  recentActivity: ActivityEntry[];
+  limits: FreeUsageLimits;
+  onNavigate: (to: AppRoute) => void;
+  onOpenUploadModal: () => void;
+  onOpenGenerateModal: (docId?: string) => void;
+  onOpenGenerateTheoryModal: (docId?: string) => void;
+  onOpenQuestionSet: (set: QuestionSet) => void;
+}
+
+export const DashboardPage: React.FC<DashboardPageProps> = ({
+  profile,
+  documents,
+  questionSets,
+  recentActivity,
+  limits,
+  onNavigate,
+  onOpenUploadModal,
+  onOpenGenerateModal,
+  onOpenGenerateTheoryModal,
+  onOpenQuestionSet,
+}) => {
+  const totalObjQuestions = questionSets.reduce((sum, s) => sum + s.objCount, 0);
+  const totalTheoryQuestions = questionSets.reduce((sum, s) => sum + s.theoryCount, 0);
+  const totalQuestionsGenerated = totalObjQuestions + totalTheoryQuestions;
+  const firstQuestionSet = questionSets[0] ?? null;
+
+  return (
+    <div className="space-y-8">
+      <DemoNoticeBanner
+        title="Workspace & Phase 5 Generation and Source Verification"
+        description="Upload a text-based PDF to extract pages, generate grounded OBJ or Theory & Essay questions via server-side Gemini AI, and verify answers against extracted pages inside the Question Library."
+      />
+
+      {/* Welcome Header */}
+      <section className="flex flex-col gap-4 border-b border-slate-200 pb-6 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
+        <div>
+          <p className="text-xs font-medium text-blue-700 dark:text-blue-400">
+            {profile.faculty} · {profile.department}
+          </p>
+          <h2 className="mt-1 font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
+            Welcome back, {profile.fullName}
+          </h2>
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+            Prepare grounded objective and theory examination sets from your uploaded lecture materials.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <button
+            type="button"
+            onClick={() => onOpenGenerateModal()}
+            className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+          >
+            <BookOpen className="h-4 w-4" aria-hidden="true" />
+            <span>Generate OBJ</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenGenerateTheoryModal()}
+            className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+          >
+            <FileText className="h-4 w-4" aria-hidden="true" />
+            <span>Generate Theory</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenUploadModal}
+            className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap"
+          >
+            <Upload className="h-4 w-4" aria-hidden="true" />
+            <span>Upload PDF</span>
+          </button>
+        </div>
+      </section>
+
+      {/* Summary Metrics (Single-Level Surface, Tabular Numerals) */}
+      <section aria-label="Workspace summary metrics">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Total Uploaded Documents
+            </p>
+            <p className="mt-2 font-mono text-2xl font-semibold text-slate-900 tabular-nums dark:text-slate-50">
+              {documents.length}
+            </p>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              Allowance: {limits.maxMonthlyPdfUploads} PDFs / month
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Total Questions Available
+            </p>
+            <p className="mt-2 font-mono text-2xl font-semibold text-slate-900 tabular-nums dark:text-slate-50">
+              {totalQuestionsGenerated}
+            </p>
+            <p className="mt-1 text-xs text-slate-500 tabular-nums dark:text-slate-400">
+              {totalObjQuestions} OBJ · {totalTheoryQuestions} Theory
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Question Sets in Workspace
+            </p>
+            <p className="mt-2 font-mono text-2xl font-semibold text-slate-900 tabular-nums dark:text-slate-50">
+              {questionSets.length}
+            </p>
+            <p className="mt-1 text-xs text-slate-500 tabular-nums dark:text-slate-400">
+              Library limit: {limits.maxSavedQuestionSets} saved sets
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Configured Generation Cap
+            </p>
+            <p className="mt-2 font-mono text-2xl font-semibold text-slate-900 tabular-nums dark:text-slate-50">
+              {limits.maxObjQuestionsPerGeneration} / {limits.maxTheoryQuestionsPerGeneration}
+            </p>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              Max OBJ / Theory per request
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* Quick Access + Recent Activity */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        {/* Quick Access Generation */}
+        <section className="space-y-4 lg:col-span-5">
+          <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-50">
+            Quick Access
+          </h3>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h4 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-50">
+                  Objective Questions (OBJ)
+                </h4>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                  Generate up to {limits.maxObjQuestionsPerGeneration} four-option (A–D) questions grounded in your extracted PDF with explanations and page citations.
+                </p>
+              </div>
+              <BookOpen className="h-5 w-5 shrink-0 text-blue-700 dark:text-blue-400" aria-hidden="true" />
+            </div>
+            <div className="mt-4 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => onOpenGenerateModal()}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap"
+              >
+                <span>Generate OBJ Questions</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  firstQuestionSet
+                    ? onOpenQuestionSet(firstQuestionSet)
+                    : onNavigate('/library')
+                }
+                className="text-xs font-medium text-blue-700 hover:underline dark:text-blue-400 whitespace-nowrap"
+              >
+                Preview Sample Set
+              </button>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h4 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-50">
+                  Theory & Essay Questions
+                </h4>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                  Generate up to {limits.maxTheoryQuestionsPerGeneration} short-answer, structured (a/b/c), or essay questions with suggested marking guides.
+                </p>
+              </div>
+              <FileText className="h-5 w-5 shrink-0 text-blue-700 dark:text-blue-400" aria-hidden="true" />
+            </div>
+            <div className="mt-4 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => onOpenGenerateTheoryModal()}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap"
+              >
+                <span>Generate Theory Questions</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('/library')}
+                className="text-xs font-medium text-blue-700 hover:underline dark:text-blue-400 whitespace-nowrap"
+              >
+                Open Question Library
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* Recent Activity */}
+        <section className="space-y-4 lg:col-span-7">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-50">
+              Recent Activity (Demonstration Log)
+            </h3>
+            <button
+              type="button"
+              onClick={() => onNavigate('/library')}
+              className="text-xs font-medium text-blue-700 hover:underline dark:text-blue-400 whitespace-nowrap"
+            >
+              View all sets
+            </button>
+          </div>
+
+          <div className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+            <ul className="divide-y divide-slate-200 dark:divide-slate-800">
+              {recentActivity.map((entry) => (
+                <li
+                  key={entry.id}
+                  className="flex flex-col gap-1 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                      {entry.action}
+                    </p>
+                    <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
+                      <span className="font-mono text-slate-700 dark:text-slate-300">
+                        {entry.courseCode}
+                      </span>{' '}
+                      · {entry.target}
+                    </p>
+                  </div>
+                  <span className="shrink-0 font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                    {formatAcademicDate(entry.timestamp)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,6 @@
+{
+  "name": "ExamForge",
+  "description": "AI-powered PDF-to-Exam preparation platform for university students to generate objective questions, theory questions, answers, and explanations from course materials.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
