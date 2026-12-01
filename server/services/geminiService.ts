@@ -53,6 +53,7 @@ import {
   type PlannedGenerationChunk,
 } from './examValidation';
 import {
+  allocateTheoryQuestionTargets,
   deduplicateTheoryQuestions,
   validateAndNormalizeTheoryPayload,
   validateTheoryGenerationRequest,
@@ -76,6 +77,7 @@ import {
 import {
   executeWithGeminiRetry,
   extractUpstreamErrorInfo,
+  hashIdentifierForDiagnostics,
   type GeminiDiagnosticLogger,
 } from './geminiResilience';
 
@@ -306,83 +308,114 @@ export const OBJ_GENERATION_RESPONSE_SCHEMA = {
   required: ['topics', 'questions'],
 };
 
-export const THEORY_GENERATION_RESPONSE_SCHEMA = {
-  type: Type.OBJECT,
-  properties: {
-    topics: {
-      type: Type.ARRAY,
-      items: { type: Type.STRING },
-    },
-    insufficientContentWarning: { type: Type.STRING },
-    questions: {
-      type: Type.ARRAY,
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          questionType: { type: Type.STRING },
-          prompt: { type: Type.STRING },
-          difficulty: { type: Type.STRING },
-          topic: { type: Type.STRING },
-          marks: { type: Type.INTEGER },
-          modelAnswer: { type: Type.STRING },
-          keyPoints: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
+function createTheoryQuestionItemSchema(
+  format: TheoryGenerationRequestPayload['config']['format'] = 'mixed',
+) {
+  const allowedQuestionTypes =
+    format === 'mixed' ? ['short_answer', 'structured', 'essay'] : [format];
+  const requiredFields = [
+    'questionType',
+    'prompt',
+    'difficulty',
+    'topic',
+    'marks',
+    'modelAnswer',
+    'keyPoints',
+    'markingGuide',
+    'sourcePageNumbers',
+    'sourceExcerpt',
+    'supportStatus',
+  ];
+  if (format === 'structured') {
+    requiredFields.push('subsections');
+  }
+
+  return {
+    type: Type.OBJECT,
+    properties: {
+      questionType: {
+        type: Type.STRING,
+        format: 'enum',
+        enum: allowedQuestionTypes,
+      },
+      prompt: { type: Type.STRING },
+      difficulty: {
+        type: Type.STRING,
+        format: 'enum',
+        enum: ['Easy', 'Medium', 'Hard'],
+      },
+      topic: { type: Type.STRING },
+      marks: { type: Type.INTEGER },
+      modelAnswer: { type: Type.STRING },
+      keyPoints: {
+        type: Type.ARRAY,
+        items: { type: Type.STRING },
+      },
+      markingGuide: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            criterion: { type: Type.STRING },
+            marks: { type: Type.INTEGER },
           },
-          markingGuide: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                criterion: { type: Type.STRING },
-                marks: { type: Type.INTEGER },
-              },
-              required: ['criterion', 'marks'],
-            },
-          },
-          subsections: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                label: { type: Type.STRING },
-                prompt: { type: Type.STRING },
-                marks: { type: Type.INTEGER },
-                modelAnswer: { type: Type.STRING },
-                keyPoints: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                },
-              },
-              required: ['label', 'prompt', 'marks', 'modelAnswer', 'keyPoints'],
-            },
-          },
-          sourcePageNumbers: {
-            type: Type.ARRAY,
-            items: { type: Type.INTEGER },
-          },
-          sourceExcerpt: { type: Type.STRING },
-          supportStatus: { type: Type.STRING },
-          groundingWarning: { type: Type.STRING },
+          required: ['criterion', 'marks'],
         },
-        required: [
-          'questionType',
-          'prompt',
-          'difficulty',
-          'topic',
-          'marks',
-          'modelAnswer',
-          'keyPoints',
-          'markingGuide',
-          'sourcePageNumbers',
-          'sourceExcerpt',
-          'supportStatus',
-        ],
+      },
+      subsections: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            label: { type: Type.STRING },
+            prompt: { type: Type.STRING },
+            marks: { type: Type.INTEGER },
+            modelAnswer: { type: Type.STRING },
+            keyPoints: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+          },
+          required: ['label', 'prompt', 'marks', 'modelAnswer', 'keyPoints'],
+        },
+      },
+      sourcePageNumbers: {
+        type: Type.ARRAY,
+        items: { type: Type.INTEGER },
+      },
+      sourceExcerpt: { type: Type.STRING },
+      supportStatus: {
+        type: Type.STRING,
+        format: 'enum',
+        enum: ['fully_supported', 'needs_review'],
+      },
+      groundingWarning: { type: Type.STRING },
+    },
+    required: requiredFields,
+  };
+}
+
+export function buildTheoryResponseSchema(
+  format: TheoryGenerationRequestPayload['config']['format'] = 'mixed',
+) {
+  return {
+    type: Type.OBJECT,
+    properties: {
+      topics: {
+        type: Type.ARRAY,
+        items: { type: Type.STRING },
+      },
+      insufficientContentWarning: { type: Type.STRING },
+      questions: {
+        type: Type.ARRAY,
+        items: createTheoryQuestionItemSchema(format),
       },
     },
-  },
-  required: ['topics', 'questions'],
-};
+    required: ['topics', 'questions'],
+  };
+}
+
+export const THEORY_GENERATION_RESPONSE_SCHEMA = buildTheoryResponseSchema('mixed');
 
 export interface GeminiChunkCallParams {
   model: string;
@@ -402,6 +435,22 @@ export type GeminiChunkInvoker = (
   params: GeminiChunkCallParams,
 ) => Promise<GeminiChunkCallOutput>;
 
+export interface TheoryValidationDiagnosticEvent {
+  timestamp: string;
+  requestId: string;
+  operation: 'theory';
+  model: string;
+  userIdHash: string;
+  chunkIndex: number;
+  acceptedCount: number;
+  rejectedCount: number;
+  rejectionReasons: string[];
+}
+
+export type TheoryValidationDiagnosticLogger = (
+  event: TheoryValidationDiagnosticEvent,
+) => void;
+
 export interface GenerateObjExamOptions {
   verifiedUserId?: string;
   model?: string;
@@ -418,6 +467,7 @@ export interface GenerateObjExamOptions {
   retryBaseDelayMs?: number;
   retryMaxDelayMs?: number;
   onDiagnostic?: GeminiDiagnosticLogger;
+  onValidationDiagnostic?: TheoryValidationDiagnosticLogger;
   nowProvider?: () => Date;
 }
 
@@ -940,14 +990,59 @@ export async function generateObjQuestionsWithGemini(
   }
 }
 
+function sanitizeValidationReason(reason: string): string {
+  return reason
+    .replace(/AIza[0-9A-Za-z\-_]{20,}/g, '[REDACTED_KEY]')
+    .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
+    .replace(/[\r\n]+/g, ' ')
+    .trim()
+    .slice(0, 180);
+}
+
+function defaultTheoryValidationDiagnosticLogger(
+  event: TheoryValidationDiagnosticEvent,
+): void {
+  console.warn(
+    JSON.stringify({
+      service: 'examforge-gemini',
+      event: 'theory_validation_rejections',
+      ...event,
+    }),
+  );
+}
+
+function summarizeTheoryRejectionCategories(reasons: string[]): string[] {
+  const categories = new Set<string>();
+  for (const reason of reasons) {
+    const lower = reason.toLowerCase();
+    if (lower.includes('sourcepagenumbers') || lower.includes('page reference')) {
+      categories.add('invalid or out-of-section [PAGE N] source page citations');
+    } else if (lower.includes('subsection')) {
+      categories.add('missing or invalid structured subsections and part mark totals');
+    } else if (lower.includes('markingguide')) {
+      categories.add('marking-guide mark totals did not sum to total question marks');
+    } else if (
+      lower.includes('difficulty') ||
+      lower.includes('questiontype') ||
+      lower.includes('requested format') ||
+      lower.includes('supportstatus')
+    ) {
+      categories.add('invalid questionType, difficulty, or supportStatus formatting');
+    } else {
+      categories.add('incomplete question prompt, model answer, or key marking points');
+    }
+  }
+  return Array.from(categories);
+}
+
 function formatTheoryTypeLabelForPrompt(format: TheoryGenerationRequestPayload['config']['format']): string {
   switch (format) {
     case 'short_answer':
-      return 'Short-Answer ONLY (questionType: "short_answer")';
+      return 'Short-Answer ONLY (questionType MUST be "short_answer")';
     case 'structured':
-      return 'Structured Theory ONLY (questionType: "structured" with subsections (a), (b), (c))';
+      return 'Structured Theory ONLY (questionType MUST be "structured" with >= 2 subsections: "a", "b", ...)';
     case 'essay':
-      return 'Extended Essay ONLY (questionType: "essay" with organized headings in modelAnswer)';
+      return 'Extended Essay ONLY (questionType MUST be "essay" with organized headings in modelAnswer)';
     case 'mixed':
       return 'Mixed across "short_answer", "structured", and "essay"';
   }
@@ -966,18 +1061,19 @@ function buildTheorySystemInstruction(payload: TheoryGenerationRequestPayload): 
   return [
     'You are ExamForge, a strict university examination author creating theory questions and suggested marking guides.',
     `Course: ${courseCode} — ${courseName}. Document: "${documentTitle}".`,
-    'CRITICAL GROUNDING RULES:',
+    'CRITICAL GROUNDING & SCHEMA RULES:',
     '1. Generate ONLY university-level theory questions strictly grounded in the provided document pages.',
     '2. NEVER invent facts, citations, legal cases, equations, or general knowledge absent from the text.',
-    '3. Every question MUST cite exact integer page numbers in sourcePageNumbers from the [PAGE N] markers provided, plus a concise sourceExcerpt.',
+    '3. Every question MUST cite exact integer physical PDF page numbers in sourcePageNumbers matching ONLY the [PAGE N] headers provided in SOURCE PAGES (ignore printed header/footer page numbers inside the page text), plus a concise sourceExcerpt.',
     '4. Requested format: ' + formatTheoryTypeLabelForPrompt(config.format) + '.',
-    '   - For "short_answer": concise analytical prompt, clear modelAnswer, >= 2 keyPoints, and markingGuide summing to marks.',
-    '   - For "structured": multi-part question with >= 2 subsections (labels "a", "b", "c", etc.). Each subsection MUST have its own prompt, positive integer marks, modelAnswer, and keyPoints. Total question marks MUST equal the exact sum of subsection marks, and markingGuide marks MUST also sum to total marks.',
-    '   - For "essay": extended explanation prompt, comprehensive modelAnswer organized with clear section headings (e.g. "## Introduction", "## Core Mechanism", "## Conclusion"), >= 3 keyPoints, and detailed markingGuide summing to marks.',
-    `5. Requested target difficulty: ${config.difficulty}. ${marksGuidance}`,
+    '   - questionType MUST be strictly one of: "short_answer", "structured", or "essay".',
+    '   - For "short_answer": concise analytical prompt (>= 15 chars), clear modelAnswer (>= 20 chars), >= 2 keyPoints, and markingGuide whose marks sum exactly to total marks.',
+    '   - For "structured": MUST include a subsections array with >= 2 parts (labels "a", "b", "c", etc.). Each subsection MUST have its own prompt (>= 10 chars), positive integer marks, modelAnswer (>= 20 chars), and >= 1 keyPoints item. The sum of subsection marks MUST equal total question marks, AND markingGuide marks MUST also sum exactly to total question marks.',
+    '   - For "essay": extended explanation prompt, comprehensive modelAnswer (>= 80 chars) organized with clear section headings (e.g. "## Introduction", "## Core Mechanism", "## Conclusion"), >= 3 keyPoints, and detailed markingGuide whose marks sum exactly to total marks.',
+    `5. Target difficulty: ${config.difficulty}. Each item's difficulty field MUST be strictly one of "Easy", "Medium", or "Hard" (never "Mixed"). ${marksGuidance}`,
     `6. ${topicGuidance}`,
-    '7. Set supportStatus to "fully_supported" when fully backed by the excerpt, or "needs_review" with a clear groundingWarning if the excerpt gives only partial depth for the question.',
-    '8. If the source material lacks enough detail to support the requested count, return fewer (or 0) questions and explain why in insufficientContentWarning instead of inventing unsupported content.',
+    '7. supportStatus MUST be strictly "fully_supported" when backed by the excerpt, or "needs_review" with a clear groundingWarning if the excerpt gives only partial depth.',
+    '8. If the source material lacks enough detail to support the requested count, return fewer (or 0) questions and ALWAYS set a non-empty insufficientContentWarning explaining the gap instead of inventing unsupported content.',
     '9. Do not repeat or rephrase any previously covered question prompts.',
   ].join('\n');
 }
@@ -1005,16 +1101,19 @@ function buildTheoryChunkPrompt(input: {
 
   const formatDistributionNote =
     format === 'mixed'
-      ? `Provide a balanced variety across "short_answer", "structured", and "essay" questionType values (avoid repeating only one format).`
-      : `Every question MUST have questionType "${format}".`;
+      ? 'Provide a balanced variety across "short_answer", "structured", and "essay" questionType values (avoid repeating only one format).'
+      : format === 'structured'
+        ? 'Every question MUST have questionType "structured" and include >= 2 subsections (a, b, ...) whose marks sum exactly to total marks.'
+        : `Every question MUST have questionType "${format}".`;
 
   const topicNote = topicFocus ? `Target topic focus: "${topicFocus}".` : '';
+  const validPagesList = chunk.pageNumbers.join(', ');
 
   return [
-    `Generate up to ${targetCount} distinct university theory question${targetCount === 1 ? '' : 's'} from Document Section ${chunk.chunkIndex + 1} (Pages ${chunk.startPage}–${chunk.endPage}).`,
+    `Generate up to ${targetCount} distinct university theory question${targetCount === 1 ? '' : 's'} from Document Section ${chunk.chunkIndex + 1} (Valid [PAGE N] numbers: ${validPagesList}).`,
     formatDistributionNote,
     topicNote,
-    'Return strictly valid JSON matching the schema.',
+    'Use ONLY exact integer page numbers from the [PAGE N] headers above in sourcePageNumbers. Return strictly valid JSON matching the schema.',
     priorSection,
     'SOURCE PAGES:',
     pageBlocks,
@@ -1095,7 +1194,8 @@ export async function generateTheoryQuestionsWithGemini(
 
     // 5. Prepare invoker BEFORE reserving quota
     const invokeChunk =
-      options.invoker ?? createDefaultGeminiInvoker(THEORY_GENERATION_RESPONSE_SCHEMA);
+      options.invoker ??
+      createDefaultGeminiInvoker(buildTheoryResponseSchema(payload.config.format));
 
     // 6. Atomically reserve quota slot (released on any failure)
     const reservationResult = ledger.reserveQuota(
@@ -1119,12 +1219,17 @@ export async function generateTheoryQuestionsWithGemini(
         pageTextByNumber.set(page.pageNumber, page.text);
       }
 
-      const targetsByChunk = allocateQuestionTargets(chunks, payload.config.questionCount);
+      const targetsByChunk = allocateTheoryQuestionTargets(
+        chunks,
+        payload.config.questionCount,
+        payload.config.topicFocus,
+      );
       const systemInstruction = buildTheorySystemInstruction(payload);
 
       const collectedQuestions: TheoryQuestion[] = [];
       const allTopics = new Set<string>();
       const collectedWarnings = new Set<string>();
+      const collectedRejectionReasons: string[] = [];
       const sectionsProcessed: ProcessedSectionSummary[] = [];
 
       let totalInputTokens = 0;
@@ -1250,6 +1355,23 @@ export async function generateTheoryQuestionsWithGemini(
           }
 
           totalRejectedCount += validatedBatch.rejectedCount;
+          if (validatedBatch.rejectedCount > 0) {
+            const sanitizedReasons = validatedBatch.rejectionReasons.map(sanitizeValidationReason);
+            collectedRejectionReasons.push(...sanitizedReasons);
+            const logValidation =
+              options.onValidationDiagnostic ?? defaultTheoryValidationDiagnosticLogger;
+            logValidation({
+              timestamp: new Date().toISOString(),
+              requestId,
+              operation: 'theory',
+              model,
+              userIdHash: hashIdentifierForDiagnostics(payload.userId),
+              chunkIndex: chunk.chunkIndex,
+              acceptedCount: validatedBatch.accepted.length,
+              rejectedCount: validatedBatch.rejectedCount,
+              rejectionReasons: sanitizedReasons.slice(0, 12),
+            });
+          }
           if (validatedBatch.insufficientContentWarning) {
             collectedWarnings.add(validatedBatch.insufficientContentWarning);
           }
@@ -1279,18 +1401,29 @@ export async function generateTheoryQuestionsWithGemini(
 
       if (finalQuestions.length === 0) {
         const insufficientList = Array.from(collectedWarnings);
-        if (insufficientList.length > 0 && totalRejectedCount === 0) {
+        if (totalRejectedCount === 0) {
           throw new GeminiServiceError(
             'INSUFFICIENT_SOURCE_CONTENT',
-            insufficientList.join(' '),
+            insufficientList.length > 0
+              ? insufficientList.join(' ')
+              : 'Gemini returned zero theory questions for the selected PDF content. Verify that the document contains sufficient explanatory text or broaden your topic focus. This failed attempt did not consume your monthly generation allowance.',
             422,
           );
         }
+
+        const failureCategories = summarizeTheoryRejectionCategories(
+          collectedRejectionReasons,
+        );
+        const categoryText =
+          failureCategories.length > 0
+            ? failureCategories.join('; ')
+            : 'model output did not satisfy theory validation requirements';
+        const warningPrefix =
+          insufficientList.length > 0 ? `${insufficientList.join(' ')} ` : '';
+
         throw new GeminiServiceError(
           'INVALID_RESPONSE',
-          insufficientList.length > 0
-            ? insufficientList.join(' ')
-            : 'No valid, page-grounded theory questions could be verified from the model output. Please retry or check that your PDF contains sufficient explanatory text.',
+          `${warningPrefix}Generated ${totalRejectedCount} theory question candidate${totalRejectedCount === 1 ? '' : 's'}, but none passed validation (${categoryText}). Please retry.`,
           502,
         );
       }

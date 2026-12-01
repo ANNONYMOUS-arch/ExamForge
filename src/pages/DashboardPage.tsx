@@ -9,6 +9,7 @@ import type {
   UserProfile,
 } from '../types/domain';
 import { DemoNoticeBanner } from '../components/ui/DemoNoticeBanner';
+import { GettingStartedSection } from '../components/dashboard/GettingStartedSection';
 import { formatAcademicDate } from '../utils/formatters';
 
 interface DashboardPageProps {
@@ -172,6 +173,16 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </div>
         </div>
       </section>
+
+      <GettingStartedSection
+        documents={documents}
+        limits={limits}
+        onNavigate={onNavigate}
+        onOpenUploadModal={onOpenUploadModal}
+        onOpenGenerateModal={onOpenGenerateModal}
+        onOpenGenerateTheoryModal={onOpenGenerateTheoryModal}
+        onOpenGenerateSummaryModal={onOpenGenerateSummaryModal}
+      />
 
       {/* Quick Access + Recent Activity */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">

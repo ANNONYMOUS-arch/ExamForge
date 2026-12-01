@@ -3,10 +3,15 @@ import test from 'node:test';
 import { getActiveUsageLimits, getGlobalSpendingPolicy } from '../config/usageLimits';
 import { SessionUsageLedger } from './costTracker';
 import {
+  buildTheoryResponseSchema,
   GeminiServiceError,
   generateTheoryQuestionsWithGemini,
+  THEORY_GENERATION_RESPONSE_SCHEMA,
+  type TheoryValidationDiagnosticEvent,
 } from './geminiService';
+import { planGenerationChunks } from './examValidation';
 import {
+  allocateTheoryQuestionTargets,
   deduplicateTheoryQuestions,
   validateAndNormalizeTheoryPayload,
   validateTheoryGenerationRequest,
@@ -531,5 +536,326 @@ test('generateTheoryQuestionsWithGemini enforces overallTimeoutMs deadline and r
   );
 
   assert.equal(ledger.getUserGenerationCount(payload.userId), 0);
+  const snapshot = ledger.getUserUsageSnapshot(payload.userId);
+  assert.equal(snapshot.generationsUsed, 0);
+  assert.equal(snapshot.generationsPending, 0);
 });
+
+test('THEORY_GENERATION_RESPONSE_SCHEMA and buildTheoryResponseSchema constrain enums and structured subsections', () => {
+  const mixedProps = THEORY_GENERATION_RESPONSE_SCHEMA.properties.questions.items.properties;
+  assert.deepEqual(mixedProps.difficulty.enum, ['Easy', 'Medium', 'Hard']);
+  assert.deepEqual(mixedProps.questionType.enum, ['short_answer', 'structured', 'essay']);
+  assert.deepEqual(mixedProps.supportStatus.enum, ['fully_supported', 'needs_review']);
+
+  const structuredSchema = buildTheoryResponseSchema('structured');
+  assert.deepEqual(
+    structuredSchema.properties.questions.items.properties.questionType.enum,
+    ['structured'],
+  );
+  assert.ok(
+    structuredSchema.properties.questions.items.required.includes('subsections'),
+  );
+});
+
+test('normalizes harmless difficulty, questionType, supportStatus, and page formatting while rejecting invalid values', () => {
+  const pageTextByNumber = new Map<number, string>([
+    [1, 'Page 1 content on SJF burst selection and average waiting time minimization.'],
+    [2, 'Page 2 content on Banker algorithm safe sequences and deadlock prevention.'],
+  ]);
+
+  const raw = JSON.stringify({
+    topics: ['OS'],
+    questions: [
+      makeShortAnswerItem(1, [1, 2], {
+        sourcePageNumbers: ['Page 1', 2, 99],
+        questionType: 'Short Answer',
+        difficulty: '  medium ',
+        supportStatus: 'needs-review',
+      }),
+      makeShortAnswerItem(2, [99], {
+        difficulty: 'Moderate',
+      }),
+      makeShortAnswerItem(3, [1], {
+        difficulty: 'Mixed',
+      }),
+      makeShortAnswerItem(4, [1], {
+        supportStatus: 'partially_supported',
+      }),
+    ],
+  });
+
+  const validated = validateAndNormalizeTheoryPayload({
+    rawText: raw,
+    chunkPageNumbers: [1, 2],
+    pageTextByNumber,
+    documentId: 'doc-1',
+    documentTitle: 'OS Notes',
+    requestedFormat: 'mixed',
+    idPrefix: 'norm',
+  });
+
+  assert.equal(validated.accepted.length, 1);
+  assert.equal(validated.rejectedCount, 3);
+  assert.equal(validated.accepted[0].questionType, 'short_answer');
+  assert.equal(validated.accepted[0].difficulty, 'Medium');
+  assert.equal(validated.accepted[0].supportStatus, 'needs_review');
+  assert.deepEqual(validated.accepted[0].sourcePageNumbers, [1, 2]);
+});
+
+test('retains valid in-chunk source pages when one extra page is outside chunk, and rejects when zero valid pages remain', () => {
+  const pageTextByNumber = new Map<number, string>([
+    [1, 'Page 1 content about CPU scheduling.'],
+    [2, 'Page 2 content about Banker algorithm.'],
+    [3, '   '],
+    [4, 'Page 4 belongs to another chunk.'],
+  ]);
+
+  const raw = JSON.stringify({
+    topics: ['OS'],
+    questions: [
+      // Extra page 4 outside chunk [1, 2] -> retains [2]
+      makeShortAnswerItem(1, [2, 4]),
+      // Extra blank page 3 + valid page 1 -> retains [1]
+      makeShortAnswerItem(2, [1, 3]),
+      // Only out-of-chunk / blank pages -> strictly rejected
+      makeShortAnswerItem(3, [3, 4]),
+    ],
+  });
+
+  const validated = validateAndNormalizeTheoryPayload({
+    rawText: raw,
+    chunkPageNumbers: [1, 2],
+    pageTextByNumber,
+    documentId: 'doc-1',
+    documentTitle: 'OS Notes',
+    requestedFormat: 'short_answer',
+    idPrefix: 'pages',
+  });
+
+  assert.equal(validated.accepted.length, 2);
+  assert.deepEqual(validated.accepted[0].sourcePageNumbers, [2]);
+  assert.deepEqual(validated.accepted[1].sourcePageNumbers, [1]);
+  assert.equal(validated.rejectedCount, 1);
+});
+
+test('distinguishes empty Gemini responses (422) from validation-rejected candidates (502), logs sanitized diagnostics, and releases quota', async () => {
+  const ledger = new SessionUsageLedger();
+  const payload = makeTheoryRequestPayload({
+    config: { format: 'structured', questionCount: 1, difficulty: 'Mixed' },
+  });
+
+  // 1. Empty questions array WITHOUT insufficientContentWarning -> 422 INSUFFICIENT_SOURCE_CONTENT
+  await assert.rejects(
+    () =>
+      generateTheoryQuestionsWithGemini(payload, {
+        usageLedger: ledger,
+        invoker: async () => ({
+          text: JSON.stringify({ topics: [], questions: [] }),
+        }),
+      }),
+    (err: unknown) =>
+      err instanceof GeminiServiceError &&
+      err.code === 'INSUFFICIENT_SOURCE_CONTENT' &&
+      err.httpStatus === 422,
+  );
+  assert.deepEqual(
+    {
+      used: ledger.getUserUsageSnapshot(payload.userId).generationsUsed,
+      pending: ledger.getUserUsageSnapshot(payload.userId).generationsPending,
+    },
+    { used: 0, pending: 0 },
+  );
+
+  // 2. Missing subsections on structured question -> 502 INVALID_RESPONSE naming subsections + sanitized diagnostic
+  const diagnostics: TheoryValidationDiagnosticEvent[] = [];
+  await assert.rejects(
+    () =>
+      generateTheoryQuestionsWithGemini(payload, {
+        usageLedger: ledger,
+        onValidationDiagnostic: (evt) => diagnostics.push(evt),
+        invoker: async () => ({
+          text: JSON.stringify({
+            topics: ['Deadlock Handling'],
+            questions: [
+              makeStructuredItem(1, [1], {
+                subsections: undefined,
+                questionType: 'structured',
+              }),
+            ],
+          }),
+        }),
+      }),
+    (err: unknown) =>
+      err instanceof GeminiServiceError &&
+      err.code === 'INVALID_RESPONSE' &&
+      err.httpStatus === 502 &&
+      /subsection/i.test(err.message),
+  );
+  assert.equal(diagnostics.length, 1);
+  assert.equal(diagnostics[0].rejectedCount, 1);
+  assert.ok(diagnostics[0].rejectionReasons.some((r) => /subsection/i.test(r)));
+  assert.ok(!diagnostics[0].userIdHash.includes(payload.userId));
+  assert.deepEqual(
+    {
+      used: ledger.getUserUsageSnapshot(payload.userId).generationsUsed,
+      pending: ledger.getUserUsageSnapshot(payload.userId).generationsPending,
+    },
+    { used: 0, pending: 0 },
+  );
+
+  // 3. Marking-guide mismatch -> 502 INVALID_RESPONSE identifying marking-guide mismatch + quota released
+  await assert.rejects(
+    () =>
+      generateTheoryQuestionsWithGemini(
+        makeTheoryRequestPayload({
+          config: { format: 'short_answer', questionCount: 1, difficulty: 'Medium' },
+        }),
+        {
+          usageLedger: ledger,
+          onValidationDiagnostic: (evt) => diagnostics.push(evt),
+          invoker: async () => ({
+            text: JSON.stringify({
+              topics: ['Scheduling'],
+              questions: [
+                makeShortAnswerItem(1, [1], {
+                  marks: 10,
+                  markingGuide: [{ criterion: 'Incomplete marks', marks: 6 }],
+                }),
+              ],
+            }),
+          }),
+        },
+      ),
+    (err: unknown) =>
+      err instanceof GeminiServiceError &&
+      err.code === 'INVALID_RESPONSE' &&
+      err.httpStatus === 502 &&
+      /marking-guide/i.test(err.message),
+  );
+  assert.deepEqual(
+    {
+      used: ledger.getUserUsageSnapshot(payload.userId).generationsUsed,
+      pending: ledger.getUserUsageSnapshot(payload.userId).generationsPending,
+    },
+    { used: 0, pending: 0 },
+  );
+
+  // 4. Invalid page citations -> 502 INVALID_RESPONSE identifying page citations + quota released
+  const pageDiag: TheoryValidationDiagnosticEvent[] = [];
+  await assert.rejects(
+    () =>
+      generateTheoryQuestionsWithGemini(
+        makeTheoryRequestPayload({
+          config: { format: 'short_answer', questionCount: 1, difficulty: 'Medium' },
+        }),
+        {
+          usageLedger: ledger,
+          onValidationDiagnostic: (evt) => pageDiag.push(evt),
+          invoker: async () => ({
+            text: JSON.stringify({
+              topics: ['Scheduling'],
+              questions: [makeShortAnswerItem(1, [99])],
+            }),
+          }),
+        },
+      ),
+    (err: unknown) =>
+      err instanceof GeminiServiceError &&
+      err.code === 'INVALID_RESPONSE' &&
+      err.httpStatus === 502 &&
+      /page citation/i.test(err.message),
+  );
+  assert.equal(pageDiag.length, 1);
+  assert.ok(pageDiag[0].rejectionReasons.some((r) => /page reference/i.test(r)));
+
+  // 5. Diagnostic log sanitization -> strips secret-like strings and never includes PDF text
+  const secretLeakDiagnostics: TheoryValidationDiagnosticEvent[] = [];
+  await assert.rejects(
+    () =>
+      generateTheoryQuestionsWithGemini(
+        makeTheoryRequestPayload({
+          config: { format: 'short_answer', questionCount: 1, difficulty: 'Medium' },
+        }),
+        {
+          usageLedger: ledger,
+          onValidationDiagnostic: (evt) => secretLeakDiagnostics.push(evt),
+          invoker: async () => ({
+            text: JSON.stringify({
+              topics: ['Scheduling'],
+              questions: [
+                makeShortAnswerItem(1, [1], {
+                  difficulty: 'AIzaSyFakeSecretValueShouldBeRedacted123456',
+                }),
+              ],
+            }),
+          }),
+        },
+      ),
+    (err: unknown) =>
+      err instanceof GeminiServiceError &&
+      err.code === 'INVALID_RESPONSE' &&
+      err.httpStatus === 502,
+  );
+  assert.ok(!JSON.stringify(secretLeakDiagnostics).includes('AIzaSyFakeSecretValue'));
+  assert.ok(!JSON.stringify(secretLeakDiagnostics).includes('Shortest Job First optimality'));
+  assert.deepEqual(
+    {
+      used: ledger.getUserUsageSnapshot(payload.userId).generationsUsed,
+      pending: ledger.getUserUsageSnapshot(payload.userId).generationsPending,
+    },
+    { used: 0, pending: 0 },
+  );
+});
+
+test('allocateTheoryQuestionTargets skips thin front-matter chunks and prioritizes topicFocus chunks while preserving page numbers', () => {
+  const pages = [
+    {
+      pageNumber: 1,
+      text: 'CSC 301 Operating Systems Syllabus Cover Page',
+      characterCount: 45,
+      wordCount: 7,
+      hasExtractableText: true,
+    },
+    {
+      pageNumber: 2,
+      text: 'Process states, context switching, PCB fields, ready queues, and dispatcher latency explanations. '.repeat(
+        16,
+      ),
+      characterCount: 1500,
+      wordCount: 200,
+      hasExtractableText: true,
+    },
+    {
+      pageNumber: 3,
+      text: 'Virtual memory paging, TLB hit ratios, page-fault handling, and Belady anomaly analysis. '.repeat(
+        16,
+      ),
+      characterCount: 1500,
+      wordCount: 200,
+      hasExtractableText: true,
+    },
+  ];
+
+  const chunks = planGenerationChunks(
+    pages,
+    [
+      { chunkIndex: 1, startPage: 1, endPage: 1, pageNumbers: [1], characterCount: 45 },
+      { chunkIndex: 2, startPage: 2, endPage: 2, pageNumbers: [2], characterCount: 1500 },
+      { chunkIndex: 3, startPage: 3, endPage: 3, pageNumbers: [3], characterCount: 1500 },
+    ],
+    1800,
+  );
+
+  // Without topicFocus: skips thin front-matter chunk 0 and allocates to substantial content
+  const noTopicAllocation = allocateTheoryQuestionTargets(chunks, 1);
+  assert.equal(noTopicAllocation.get(0) ?? 0, 0);
+  assert.equal((noTopicAllocation.get(1) ?? 0) + (noTopicAllocation.get(2) ?? 0), 1);
+
+  // With topicFocus targeting page 3: prioritizes chunk 2 (page 3)
+  const topicAllocation = allocateTheoryQuestionTargets(chunks, 3, 'Virtual Memory Paging');
+  assert.equal(topicAllocation.get(2), 3);
+  assert.equal(topicAllocation.get(0) ?? 0, 0);
+  assert.deepEqual(chunks[2].pageNumbers, [3]);
+});
+
 

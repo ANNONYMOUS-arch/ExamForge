@@ -14,7 +14,7 @@ import type {
   TheorySubsection,
 } from '../../src/types/domain';
 import type { ServerUsageLimits } from '../config/usageLimits';
-import { ALLOWED_DIFFICULTIES } from './examValidation';
+import { ALLOWED_DIFFICULTIES, type PlannedGenerationChunk } from './examValidation';
 
 export const ALLOWED_THEORY_FORMATS: readonly TheoryQuestionFormat[] = [
   'short_answer',
@@ -276,6 +276,46 @@ function normalizeStringArray(raw: unknown): string[] {
   return out;
 }
 
+function normalizeTheoryQuestionType(raw: unknown): ConcreteTheoryType | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (cleaned === 'short_answer' || cleaned === 'shortanswer') return 'short_answer';
+  if (cleaned === 'structured' || cleaned === 'structured_theory') return 'structured';
+  if (cleaned === 'essay' || cleaned === 'extended_essay') return 'essay';
+  return null;
+}
+
+function normalizeTheoryDifficulty(raw: unknown): QuestionDifficulty | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().toLowerCase();
+  if (cleaned === 'easy') return 'Easy';
+  if (cleaned === 'medium') return 'Medium';
+  if (cleaned === 'hard') return 'Hard';
+  return null;
+}
+
+function normalizeSupportStatus(raw: unknown): GroundingSupportStatus | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (cleaned === 'fully_supported' || cleaned === 'fullysupported') return 'fully_supported';
+  if (cleaned === 'needs_review' || cleaned === 'needsreview') return 'needs_review';
+  return null;
+}
+
+function parseSourcePageNumber(raw: unknown): number {
+  if (typeof raw === 'number') {
+    return Number.isInteger(raw) && raw > 0 ? raw : Number.NaN;
+  }
+  if (typeof raw === 'string') {
+    const match = raw.trim().match(/^(?:page\s*|p\.?\s*)?(\d+)$/i);
+    if (match) {
+      const parsed = Number(match[1]);
+      return Number.isInteger(parsed) && parsed > 0 ? parsed : Number.NaN;
+    }
+  }
+  return Number.NaN;
+}
+
 function normalizeSubsectionLabel(raw: unknown, fallbackIndex: number): string {
   if (typeof raw !== 'string') {
     return String.fromCharCode(97 + fallbackIndex);
@@ -465,16 +505,14 @@ export function validateAndNormalizeTheoryPayload(input: {
       return;
     }
 
-    const qTypeRaw =
-      typeof candidate.questionType === 'string'
-        ? candidate.questionType.trim().toLowerCase()
-        : '';
-    if (!CONCRETE_THEORY_TYPES.includes(qTypeRaw as ConcreteTheoryType)) {
+    const questionType = normalizeTheoryQuestionType(candidate.questionType);
+    if (!questionType || !CONCRETE_THEORY_TYPES.includes(questionType)) {
       rejectedCount += 1;
-      rejectionReasons.push(`Item ${idx + 1}: invalid questionType "${qTypeRaw}".`);
+      rejectionReasons.push(
+        `Item ${idx + 1}: invalid questionType "${String(candidate.questionType ?? '').trim()}".`,
+      );
       return;
     }
-    const questionType = qTypeRaw as ConcreteTheoryType;
 
     if (input.requestedFormat !== 'mixed' && questionType !== input.requestedFormat) {
       rejectedCount += 1;
@@ -491,11 +529,12 @@ export function validateAndNormalizeTheoryPayload(input: {
       return;
     }
 
-    const difficultyRaw =
-      typeof candidate.difficulty === 'string' ? candidate.difficulty.trim() : '';
-    if (!CONCRETE_DIFFICULTIES.includes(difficultyRaw as QuestionDifficulty)) {
+    const difficulty = normalizeTheoryDifficulty(candidate.difficulty);
+    if (!difficulty || !CONCRETE_DIFFICULTIES.includes(difficulty)) {
       rejectedCount += 1;
-      rejectionReasons.push(`Item ${idx + 1}: invalid difficulty "${difficultyRaw}".`);
+      rejectionReasons.push(
+        `Item ${idx + 1}: invalid difficulty "${String(candidate.difficulty ?? '').trim()}".`,
+      );
       return;
     }
 
@@ -557,13 +596,14 @@ export function validateAndNormalizeTheoryPayload(input: {
 
     const sourcePageNumbers: number[] = [];
     const seenPages = new Set<number>();
-    let pagesValid = true;
     for (const rawPage of candidate.sourcePageNumbers) {
-      const pageNum = Number(rawPage);
+      const pageNum = parseSourcePageNumber(rawPage);
+      if (!Number.isInteger(pageNum) || !validPageSet.has(pageNum)) {
+        continue;
+      }
       const pageText = input.pageTextByNumber.get(pageNum) ?? '';
-      if (!Number.isInteger(pageNum) || !validPageSet.has(pageNum) || !pageText.trim()) {
-        pagesValid = false;
-        break;
+      if (!pageText.trim()) {
+        continue;
       }
       if (!seenPages.has(pageNum)) {
         seenPages.add(pageNum);
@@ -571,7 +611,7 @@ export function validateAndNormalizeTheoryPayload(input: {
       }
     }
 
-    if (!pagesValid || sourcePageNumbers.length === 0) {
+    if (sourcePageNumbers.length === 0) {
       rejectedCount += 1;
       rejectionReasons.push(
         `Item ${idx + 1}: sourcePageNumbers contains invalid or ungrounded page references.`,
@@ -580,16 +620,14 @@ export function validateAndNormalizeTheoryPayload(input: {
     }
     sourcePageNumbers.sort((a, b) => a - b);
 
-    const supportStatusRaw =
-      typeof candidate.supportStatus === 'string' ? candidate.supportStatus.trim() : '';
-    if (!ALLOWED_SUPPORT_STATUSES.includes(supportStatusRaw as GroundingSupportStatus)) {
+    const supportStatus = normalizeSupportStatus(candidate.supportStatus);
+    if (!supportStatus || !ALLOWED_SUPPORT_STATUSES.includes(supportStatus)) {
       rejectedCount += 1;
       rejectionReasons.push(
-        `Item ${idx + 1}: invalid supportStatus "${supportStatusRaw}".`,
+        `Item ${idx + 1}: invalid supportStatus "${String(candidate.supportStatus ?? '').trim()}".`,
       );
       return;
     }
-    const supportStatus = supportStatusRaw as GroundingSupportStatus;
 
     const rawGroundingWarning =
       typeof candidate.groundingWarning === 'string' ? candidate.groundingWarning.trim() : '';
@@ -613,7 +651,7 @@ export function validateAndNormalizeTheoryPayload(input: {
       id: `${input.idPrefix}-th${accepted.length + 1}`,
       questionType,
       prompt,
-      difficulty: difficultyRaw as QuestionDifficulty,
+      difficulty,
       topic,
       marks,
       modelAnswer,
@@ -716,4 +754,206 @@ export function deduplicateTheoryQuestions(
     unique,
     removedCount,
   };
+}
+
+const THIN_CHUNK_MIN_CHARS = 300;
+const FRONT_MATTER_THIN_THRESHOLD_CHARS = 450;
+const TOPIC_STOP_WORDS = new Set([
+  'the',
+  'and',
+  'for',
+  'with',
+  'that',
+  'from',
+  'into',
+  'about',
+  'what',
+  'are',
+  'was',
+  'were',
+  'how',
+  'why',
+  'in',
+  'of',
+  'on',
+  'to',
+  'by',
+  'as',
+  'or',
+  'an',
+]);
+
+function countSubstringOccurrences(haystack: string, needle: string): number {
+  if (!needle) return 0;
+  let count = 0;
+  let idx = haystack.indexOf(needle);
+  while (idx !== -1) {
+    count += 1;
+    idx = haystack.indexOf(needle, idx + needle.length);
+  }
+  return count;
+}
+
+function scoreChunkForTopic(chunk: PlannedGenerationChunk, topicFocus: string): number {
+  const normalizedTopic = normalizeComparisonText(topicFocus);
+  if (!normalizedTopic) return 0;
+
+  const chunkText = normalizeComparisonText(
+    chunk.pages
+      .filter((p) => p.hasExtractableText)
+      .map((p) => p.text)
+      .join(' '),
+  );
+  if (!chunkText) return 0;
+
+  let score = 0;
+  const phraseMatches = countSubstringOccurrences(chunkText, normalizedTopic);
+  if (phraseMatches > 0) {
+    score += 100 + Math.min(10, phraseMatches) * 15;
+  }
+
+  const topicTokens = normalizedTopic
+    .split(' ')
+    .filter((token) => token.length >= 2 && !TOPIC_STOP_WORDS.has(token));
+
+  let matchedTokenCount = 0;
+  for (const token of topicTokens) {
+    const tokenHits = countSubstringOccurrences(chunkText, token);
+    if (tokenHits > 0) {
+      matchedTokenCount += 1;
+      score += 10 + Math.min(6, tokenHits);
+    }
+  }
+
+  if (phraseMatches === 0 && topicTokens.length > 1 && matchedTokenCount === 0) {
+    return 0;
+  }
+
+  return score;
+}
+
+/**
+ * Allocates requested theory questions across planned chunks while:
+ * 1. Avoiding extremely thin or sparse front-matter chunks when substantial content exists.
+ * 2. Prioritizing chunks containing the requested topicFocus (when supplied).
+ * 3. Preserving chunkIndex keys and original page numbering.
+ */
+export function allocateTheoryQuestionTargets(
+  chunks: PlannedGenerationChunk[],
+  totalRequested: number,
+  topicFocus?: string,
+): Map<number, number> {
+  const allocation = new Map<number, number>();
+  const activeChunks = chunks.filter((c) => c.hasExtractableText && c.characterCount > 0);
+  if (activeChunks.length === 0 || totalRequested <= 0) {
+    return allocation;
+  }
+
+  const maxChunkChars = Math.max(...activeChunks.map((c) => c.characterCount));
+  const substantialChunks = activeChunks.filter((chunk, index) => {
+    if (chunk.characterCount < THIN_CHUNK_MIN_CHARS) {
+      return false;
+    }
+    if (
+      index === 0 &&
+      activeChunks.length > 1 &&
+      chunk.characterCount < FRONT_MATTER_THIN_THRESHOLD_CHARS &&
+      maxChunkChars >= 1_200
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  const candidatePool = substantialChunks.length > 0 ? substantialChunks : activeChunks;
+
+  let prioritizedPool = candidatePool;
+  let weightByChunkIndex: Map<number, number> | null = null;
+
+  const trimmedTopic = topicFocus?.trim() ?? '';
+  if (trimmedTopic.length > 0) {
+    const scored = candidatePool
+      .map((chunk) => ({
+        chunk,
+        topicScore: scoreChunkForTopic(chunk, trimmedTopic),
+      }))
+      .filter((entry) => entry.topicScore > 0)
+      .sort(
+        (a, b) =>
+          b.topicScore - a.topicScore ||
+          b.chunk.characterCount - a.chunk.characterCount ||
+          a.chunk.chunkIndex - b.chunk.chunkIndex,
+      );
+
+    if (scored.length > 0) {
+      prioritizedPool = scored.map((entry) => entry.chunk);
+      weightByChunkIndex = new Map(
+        scored.map((entry) => [
+          entry.chunk.chunkIndex,
+          entry.topicScore * Math.max(1, entry.chunk.characterCount),
+        ]),
+      );
+    }
+  }
+
+  if (prioritizedPool.length >= totalRequested) {
+    if (weightByChunkIndex) {
+      // Highest topic-relevance chunks are already ordered descending
+      for (let i = 0; i < totalRequested; i += 1) {
+        const chunk = prioritizedPool[i];
+        allocation.set(chunk.chunkIndex, (allocation.get(chunk.chunkIndex) ?? 0) + 1);
+      }
+      return allocation;
+    }
+
+    const step = prioritizedPool.length / totalRequested;
+    for (let i = 0; i < totalRequested; i += 1) {
+      const chunk = prioritizedPool[Math.min(prioritizedPool.length - 1, Math.floor(i * step))];
+      allocation.set(chunk.chunkIndex, (allocation.get(chunk.chunkIndex) ?? 0) + 1);
+    }
+    return allocation;
+  }
+
+  let assigned = 0;
+  for (const chunk of prioritizedPool) {
+    allocation.set(chunk.chunkIndex, 1);
+    assigned += 1;
+  }
+
+  const remaining = totalRequested - assigned;
+  if (remaining > 0) {
+    const totalWeight = prioritizedPool.reduce(
+      (sum, c) => sum + (weightByChunkIndex?.get(c.chunkIndex) ?? c.characterCount),
+      0,
+    );
+    const remainders = prioritizedPool
+      .map((chunk) => {
+        const weight = weightByChunkIndex?.get(chunk.chunkIndex) ?? chunk.characterCount;
+        const exactExtra = (weight / Math.max(1, totalWeight)) * remaining;
+        const whole = Math.floor(exactExtra);
+        return {
+          chunkIndex: chunk.chunkIndex,
+          whole,
+          fraction: exactExtra - whole,
+        };
+      })
+      .sort((a, b) => b.fraction - a.fraction);
+
+    let extraUsed = 0;
+    for (const item of remainders) {
+      allocation.set(item.chunkIndex, (allocation.get(item.chunkIndex) ?? 0) + item.whole);
+      extraUsed += item.whole;
+    }
+
+    let left = remaining - extraUsed;
+    let cursor = 0;
+    while (left > 0) {
+      const target = remainders[cursor % remainders.length];
+      allocation.set(target.chunkIndex, (allocation.get(target.chunkIndex) ?? 0) + 1);
+      left -= 1;
+      cursor += 1;
+    }
+  }
+
+  return allocation;
 }
