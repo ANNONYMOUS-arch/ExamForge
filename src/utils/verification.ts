@@ -1,11 +1,116 @@
 import type {
   ObjectiveQuestion,
+  ObjVerificationChecks,
   QuestionSet,
   QuestionSetVerificationSummary,
   QuestionVerificationRecord,
   TheoryQuestion,
+  TheoryVerificationChecks,
   VerificationQuestionResult,
 } from '../types/domain';
+
+export type VerificationCheckOutcome = 'passed' | 'failed' | 'unavailable';
+
+export interface VerificationCheckDisplayRow {
+  key: string;
+  outcome: VerificationCheckOutcome;
+  label: string;
+}
+
+export function resolveVerificationCheckRow(
+  key: string,
+  state: boolean | null | undefined,
+  labels: { passed: string; failed: string; unavailable: string },
+): VerificationCheckDisplayRow {
+  if (state === true) {
+    return { key, outcome: 'passed', label: labels.passed };
+  }
+  if (state === false) {
+    return { key, outcome: 'failed', label: labels.failed };
+  }
+  return { key, outcome: 'unavailable', label: labels.unavailable };
+}
+
+function invertCheck(value: boolean | null | undefined): boolean | null {
+  if (typeof value !== 'boolean') return null;
+  return !value;
+}
+
+export function getObjCheckDisplayRows(
+  checks: ObjVerificationChecks,
+): VerificationCheckDisplayRow[] {
+  return [
+    resolveVerificationCheckRow('answerSupportedBySource', checks.answerSupportedBySource, {
+      passed: 'Answer supported by source',
+      failed: 'Answer is not supported by source',
+      unavailable: 'Answer support check unavailable',
+    }),
+    resolveVerificationCheckRow('explanationAgreesWithAnswer', checks.explanationAgreesWithAnswer, {
+      passed: 'Explanation matches selected answer',
+      failed: 'Explanation does not match selected answer',
+      unavailable: 'Explanation alignment check unavailable',
+    }),
+    resolveVerificationCheckRow('singleDefensibleAnswer', checks.singleDefensibleAnswer, {
+      passed: 'Single defensible answer',
+      failed: 'Answer is not uniquely defensible',
+      unavailable: 'Single-answer check unavailable',
+    }),
+    resolveVerificationCheckRow(
+      'multiplePotentiallyCorrect',
+      invertCheck(checks.multiplePotentiallyCorrect),
+      {
+        passed: 'No multiple valid options',
+        failed: 'Multiple potentially valid options',
+        unavailable: 'Multiple-option check unavailable',
+      },
+    ),
+    resolveVerificationCheckRow(
+      'introducesUnsupportedInfo',
+      invertCheck(checks.introducesUnsupportedInfo),
+      {
+        passed: 'No unsupported external claims',
+        failed: 'Unsupported external claims detected',
+        unavailable: 'Unsupported-claims check unavailable',
+      },
+    ),
+  ];
+}
+
+export function getTheoryCheckDisplayRows(
+  checks: TheoryVerificationChecks,
+): VerificationCheckDisplayRow[] {
+  return [
+    resolveVerificationCheckRow('modelAnswerSupported', checks.modelAnswerSupported, {
+      passed: 'Model answer supported by source',
+      failed: 'Model answer is not supported by source',
+      unavailable: 'Model answer support check unavailable',
+    }),
+    resolveVerificationCheckRow('markingPointsCorrespond', checks.markingPointsCorrespond, {
+      passed: 'Marking points match prompt',
+      failed: 'Marking points do not match prompt',
+      unavailable: 'Marking-points check unavailable',
+    }),
+    resolveVerificationCheckRow('coversImportantSourceInfo', checks.coversImportantSourceInfo, {
+      passed: 'Covers key source points',
+      failed: 'Key source details are missing',
+      unavailable: 'Key-source coverage check unavailable',
+    }),
+    resolveVerificationCheckRow('markingAllocationConsistent', checks.markingAllocationConsistent, {
+      passed: 'Mark allocation consistent',
+      failed: 'Mark allocation is inconsistent',
+      unavailable: 'Mark allocation check unavailable',
+    }),
+    resolveVerificationCheckRow(
+      'containsUnsupportedStatements',
+      invertCheck(checks.containsUnsupportedStatements),
+      {
+        passed: 'No unsupported statements',
+        failed: 'Unsupported statements detected',
+        unavailable: 'Unsupported-statements check unavailable',
+      },
+    ),
+  ];
+}
 
 export function isQuestionNeedingAttention(
   verification?: QuestionVerificationRecord,

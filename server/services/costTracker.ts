@@ -73,10 +73,14 @@ export function estimateProjectedTheoryRequestCostUsd(
 export function calculateVerificationMaxOutputTokens(
   objCount: number,
   theoryCount: number,
+  structuredTheoryCount: number = 0,
 ): number {
   const boundedObj = Math.max(0, Math.min(20, Math.floor(objCount)));
   const boundedTheory = Math.max(0, Math.min(10, Math.floor(theoryCount)));
-  const estimated = boundedObj * 450 + boundedTheory * 850 + 500;
+  const boundedStructured = Math.max(0, Math.min(boundedTheory, Math.floor(structuredTheoryCount)));
+  const nonStructuredTheory = boundedTheory - boundedStructured;
+  const estimated =
+    boundedObj * 450 + nonStructuredTheory * 850 + boundedStructured * 1200 + 500;
   return Math.min(8192, Math.max(1500, estimated));
 }
 

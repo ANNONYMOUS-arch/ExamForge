@@ -5,8 +5,11 @@ import {
   acceptProposedCorrectionInSet,
   applyVerificationResultsToSet,
   computeVerificationSummary,
+  getObjCheckDisplayRows,
+  getTheoryCheckDisplayRows,
   isQuestionNeedingAttention,
   rejectProposedCorrectionInSet,
+  resolveVerificationCheckRow,
 } from './verification';
 
 function makeSampleQuestionSet(): QuestionSet {
@@ -181,4 +184,72 @@ test('13 & 14. Preserves original generated answers during verification and acro
   const summary = computeVerificationSummary(afterVerify);
   assert.equal(summary?.totalQuestions, 2);
   assert.equal(summary?.needsReviewCount, 2);
+});
+
+test('15. Check display helpers render distinct passed, failed, and unavailable labels without positive text on failures', () => {
+  const singlePass = resolveVerificationCheckRow('sample', true, {
+    passed: 'Passed label',
+    failed: 'Failed label',
+    unavailable: 'Unavailable label',
+  });
+  const singleFail = resolveVerificationCheckRow('sample', false, {
+    passed: 'Passed label',
+    failed: 'Failed label',
+    unavailable: 'Unavailable label',
+  });
+  const singleNull = resolveVerificationCheckRow('sample', null, {
+    passed: 'Passed label',
+    failed: 'Failed label',
+    unavailable: 'Unavailable label',
+  });
+
+  assert.equal(singlePass.outcome, 'passed');
+  assert.equal(singlePass.label, 'Passed label');
+  assert.equal(singleFail.outcome, 'failed');
+  assert.equal(singleFail.label, 'Failed label');
+  assert.equal(singleNull.outcome, 'unavailable');
+  assert.equal(singleNull.label, 'Unavailable label');
+
+  const mixedTheoryRows = getTheoryCheckDisplayRows({
+    modelAnswerSupported: false,
+    markingPointsCorrespond: false,
+    coversImportantSourceInfo: null,
+    markingAllocationConsistent: true,
+    containsUnsupportedStatements: true,
+  });
+
+  assert.deepEqual(
+    mixedTheoryRows.map((row) => [row.key, row.outcome, row.label]),
+    [
+      ['modelAnswerSupported', 'failed', 'Model answer is not supported by source'],
+      ['markingPointsCorrespond', 'failed', 'Marking points do not match prompt'],
+      ['coversImportantSourceInfo', 'unavailable', 'Key-source coverage check unavailable'],
+      ['markingAllocationConsistent', 'passed', 'Mark allocation consistent'],
+      ['containsUnsupportedStatements', 'failed', 'Unsupported statements detected'],
+    ],
+  );
+  // Ensure failed checks never display positive assertion phrasing
+  assert.equal(
+    mixedTheoryRows.find((r) => r.key === 'containsUnsupportedStatements')?.label.includes('No unsupported'),
+    false,
+  );
+
+  const mixedObjRows = getObjCheckDisplayRows({
+    answerSupportedBySource: true,
+    explanationAgreesWithAnswer: false,
+    singleDefensibleAnswer: null,
+    multiplePotentiallyCorrect: true,
+    introducesUnsupportedInfo: false,
+  });
+
+  assert.deepEqual(
+    mixedObjRows.map((row) => [row.key, row.outcome, row.label]),
+    [
+      ['answerSupportedBySource', 'passed', 'Answer supported by source'],
+      ['explanationAgreesWithAnswer', 'failed', 'Explanation does not match selected answer'],
+      ['singleDefensibleAnswer', 'unavailable', 'Single-answer check unavailable'],
+      ['multiplePotentiallyCorrect', 'failed', 'Multiple potentially valid options'],
+      ['introducesUnsupportedInfo', 'passed', 'No unsupported external claims'],
+    ],
+  );
 });

@@ -6,6 +6,8 @@ import type {
   ProposedObjCorrection,
   ProposedTheoryCorrection,
   QuestionVerificationRecord,
+  SubsectionEvidenceEntry,
+  SubsectionVerificationResult,
   TheoryMarkingBreakdownItem,
   TheoryQuestion,
   TheorySubsection,
@@ -391,6 +393,92 @@ export function buildVerificationBatches(
   return batches;
 }
 
+function normalizeSubsectionLabelForMatch(raw: string): string {
+  return raw.trim().replace(/[().:\s]/g, '').toLowerCase();
+}
+
+function extractSubsectionLabelsFromCriterion(
+  criterion: string,
+  validLabels: Set<string>,
+): string[] {
+  const found: string[] = [];
+  const seen = new Set<string>();
+  const addLabel = (rawLabel: string | undefined) => {
+    if (!rawLabel) return;
+    const normalized = normalizeSubsectionLabelForMatch(rawLabel);
+    if (normalized && validLabels.has(normalized) && !seen.has(normalized)) {
+      seen.add(normalized);
+      found.push(normalized);
+    }
+  };
+
+  // Match explicit multi-part or leading part references like "Part (a):", "(a)", "a)", "Parts (a) & (b)"
+  const partPhrasePattern = /\bparts?\s*\(?([a-z0-9]+)\)?(?:\s*(?:,|&|and)\s*\(?([a-z0-9]+)\)?)*\b/gi;
+  for (const match of criterion.matchAll(partPhrasePattern)) {
+    const segment = match[0];
+    for (const tokenMatch of segment.matchAll(/\(?([a-z0-9]+)\)?/gi)) {
+      const candidate = tokenMatch[1];
+      if (candidate && candidate.toLowerCase() !== 'part' && candidate.toLowerCase() !== 'parts' && candidate.toLowerCase() !== 'and') {
+        addLabel(candidate);
+      }
+    }
+  }
+
+  const leadingPattern = /^\s*(?:\(([a-z0-9]{1,3})\)|([a-z0-9]{1,3})[).:\-]\s)/i;
+  const leadingMatch = criterion.match(leadingPattern);
+  if (leadingMatch) {
+    addLabel(leadingMatch[1] ?? leadingMatch[2]);
+  }
+
+  return found;
+}
+
+function canPartitionMarksIntoTargets(
+  itemMarks: number[],
+  targets: number[],
+): boolean {
+  if (itemMarks.length === 0) {
+    return targets.every((t) => t === 0);
+  }
+  if (targets.some((t) => t < 0)) {
+    return false;
+  }
+  const totalItems = itemMarks.reduce((a, b) => a + b, 0);
+  const totalTargets = targets.reduce((a, b) => a + b, 0);
+  if (totalItems !== totalTargets) {
+    return false;
+  }
+  // Guard against combinatorial explosion on unusually large criteria lists
+  if (itemMarks.length > 16 || targets.length > 6) {
+    return true;
+  }
+
+  const sortedMarks = [...itemMarks].sort((a, b) => b - a);
+  const remaining = [...targets];
+
+  const backtrack = (idx: number): boolean => {
+    if (idx === sortedMarks.length) {
+      return remaining.every((r) => r === 0);
+    }
+    const val = sortedMarks[idx];
+    const triedSums = new Set<number>();
+    for (let tIdx = 0; tIdx < remaining.length; tIdx += 1) {
+      if (remaining[tIdx] < val || triedSums.has(remaining[tIdx])) {
+        continue;
+      }
+      triedSums.add(remaining[tIdx]);
+      remaining[tIdx] -= val;
+      if (backtrack(idx + 1)) {
+        return true;
+      }
+      remaining[tIdx] += val;
+    }
+    return false;
+  };
+
+  return backtrack(0);
+}
+
 export function checkTheoryMarkingConsistency(question: TheoryQuestion): {
   consistent: boolean;
   reason?: string;
@@ -401,10 +489,19 @@ export function checkTheoryMarkingConsistency(question: TheoryQuestion): {
       reason: 'Suggested marking guide is empty and cannot verify mark totals.',
     };
   }
-  const guideSum = question.markingGuide.reduce(
-    (sum, item) => sum + (Number.isInteger(item.marks) ? item.marks : 0),
-    0,
-  );
+  const guideMarks: number[] = [];
+  let guideSum = 0;
+  for (const item of question.markingGuide) {
+    const marks = Number(item?.marks);
+    if (!item || typeof item.criterion !== 'string' || !item.criterion.trim() || !Number.isInteger(marks) || marks <= 0) {
+      return {
+        consistent: false,
+        reason: 'Suggested marking guide contains a criterion with invalid or non-positive marks.',
+      };
+    }
+    guideMarks.push(marks);
+    guideSum += marks;
+  }
   if (guideSum !== question.marks) {
     return {
       consistent: false,
@@ -418,15 +515,153 @@ export function checkTheoryMarkingConsistency(question: TheoryQuestion): {
         reason: 'Structured question requires at least two labeled subsections.',
       };
     }
-    const subSum = question.subsections.reduce(
-      (sum, sub) => sum + (Number.isInteger(sub.marks) ? sub.marks : 0),
-      0,
-    );
+
+    const validLabels = new Set<string>();
+    const subByLabel = new Map<string, TheorySubsection>();
+    let subSum = 0;
+
+    for (const sub of question.subsections) {
+      const normalizedLabel =
+        typeof sub.label === 'string' ? normalizeSubsectionLabelForMatch(sub.label) : '';
+      if (!normalizedLabel) {
+        return {
+          consistent: false,
+          reason: 'Structured question includes a subsection without a valid label.',
+        };
+      }
+      if (validLabels.has(normalizedLabel)) {
+        return {
+          consistent: false,
+          reason: `Structured question contains duplicate subsection label "(${normalizedLabel})".`,
+        };
+      }
+      if (typeof sub.prompt !== 'string' || !sub.prompt.trim()) {
+        return {
+          consistent: false,
+          reason: `Subsection (${normalizedLabel}) is missing a question prompt.`,
+        };
+      }
+      if (!Number.isInteger(sub.marks) || sub.marks <= 0) {
+        return {
+          consistent: false,
+          reason: `Subsection (${normalizedLabel}) must allocate a positive integer number of marks.`,
+        };
+      }
+      if (typeof sub.modelAnswer !== 'string' || !sub.modelAnswer.trim()) {
+        return {
+          consistent: false,
+          reason: `Subsection (${normalizedLabel}) is missing a model answer.`,
+        };
+      }
+      if (!Array.isArray(sub.keyPoints) || sub.keyPoints.length === 0) {
+        return {
+          consistent: false,
+          reason: `Subsection (${normalizedLabel}) is missing subsection-specific key marking points.`,
+        };
+      }
+      if (Array.isArray(sub.markingGuide) && sub.markingGuide.length > 0) {
+        const subGuideSum = sub.markingGuide.reduce(
+          (sum, g) => sum + (Number.isInteger(g.marks) ? g.marks : 0),
+          0,
+        );
+        if (subGuideSum !== sub.marks) {
+          return {
+            consistent: false,
+            reason: `Subsection (${normalizedLabel}) marking guide sum (${subGuideSum}) does not equal subsection marks (${sub.marks}).`,
+          };
+        }
+      }
+      validLabels.add(normalizedLabel);
+      subByLabel.set(normalizedLabel, sub);
+      subSum += sub.marks;
+    }
+
     if (subSum !== question.marks) {
       return {
         consistent: false,
         reason: `Subsection marks sum (${subSum}) does not equal total question marks (${question.marks}).`,
       };
+    }
+
+    // Validate whether top-level markingGuide criteria align with individual subsections
+    const singleTaggedSumByLabel = new Map<string, number>();
+    const coveredLabels = new Set<string>();
+    const untaggedMarks: number[] = [];
+    let taggedEntryCount = 0;
+    let hasMultiPartTag = false;
+
+    for (const item of question.markingGuide) {
+      const refs = extractSubsectionLabelsFromCriterion(item.criterion, validLabels);
+      if (refs.length === 0) {
+        untaggedMarks.push(item.marks);
+      } else {
+        taggedEntryCount += 1;
+        for (const r of refs) coveredLabels.add(r);
+        if (refs.length === 1) {
+          singleTaggedSumByLabel.set(
+            refs[0],
+            (singleTaggedSumByLabel.get(refs[0]) ?? 0) + item.marks,
+          );
+        } else {
+          hasMultiPartTag = true;
+        }
+      }
+    }
+
+    if (taggedEntryCount > 0 && untaggedMarks.length === 0) {
+      for (const label of validLabels) {
+        if (!coveredLabels.has(label)) {
+          return {
+            consistent: false,
+            reason: `Suggested marking guide does not address subsection (${label}).`,
+          };
+        }
+      }
+      if (!hasMultiPartTag) {
+        for (const [label, sub] of subByLabel.entries()) {
+          const taggedMarks = singleTaggedSumByLabel.get(label) ?? 0;
+          if (taggedMarks !== sub.marks) {
+            return {
+              consistent: false,
+              reason: `Marking guide allocation for part (${label}) (${taggedMarks} marks) does not equal subsection (${label}) marks (${sub.marks}).`,
+            };
+          }
+        }
+      }
+    } else if (taggedEntryCount > 0 && untaggedMarks.length > 0) {
+      if (!hasMultiPartTag) {
+        const remainingTargets: number[] = [];
+        for (const [label, sub] of subByLabel.entries()) {
+          const taggedMarks = singleTaggedSumByLabel.get(label) ?? 0;
+          if (taggedMarks > sub.marks) {
+            return {
+              consistent: false,
+              reason: `Marking guide allocation for part (${label}) (${taggedMarks} marks) exceeds subsection (${label}) marks (${sub.marks}).`,
+            };
+          }
+          remainingTargets.push(sub.marks - taggedMarks);
+        }
+        if (!canPartitionMarksIntoTargets(untaggedMarks, remainingTargets)) {
+          return {
+            consistent: false,
+            reason: 'Unlabeled marking guide criteria marks do not reconcile with the remaining subsection mark allocations.',
+          };
+        }
+      }
+    } else {
+      if (question.markingGuide.length < question.subsections.length) {
+        return {
+          consistent: false,
+          reason: `Suggested marking guide has fewer criteria (${question.markingGuide.length}) than structured subsections (${question.subsections.length}).`,
+        };
+      }
+      const subTargets = question.subsections.map((s) => s.marks);
+      if (!canPartitionMarksIntoTargets(guideMarks, subTargets)) {
+        return {
+          consistent: false,
+          reason: 'Suggested marking guide mark breakdown cannot be aligned with the individual subsection mark allocations.',
+        };
+      }
     }
   }
   return { consistent: true };
@@ -454,8 +689,8 @@ export function buildVerificationFailureRecord(input: {
   };
 }
 
-function normalizeBoolean(value: unknown, fallback: boolean): boolean {
-  return typeof value === 'boolean' ? value : fallback;
+function readOptionalBoolean(value: unknown): boolean | null {
+  return typeof value === 'boolean' ? value : null;
 }
 
 function normalizeWarnings(raw: unknown): string[] {
@@ -742,7 +977,7 @@ export function validateAndNormalizeVerificationPayload(input: {
         ? rawCandidate.evidenceExcerpt.trim().slice(0, 320)
         : '';
 
-    const verifiedAgainstPages =
+    const topLevelVerifiedAgainstPages =
       validEvidencePages.length > 0 &&
       isQuoteGroundedInPages(
         rawEvidenceExcerpt,
@@ -750,56 +985,92 @@ export function validateAndNormalizeVerificationPayload(input: {
         validEvidencePages,
       );
 
-    if (!verifiedAgainstPages) {
-      warnings.push(
-        validEvidencePages.length === 0
-          ? 'No valid extracted document page could be verified as supporting evidence.'
-          : 'Returned supporting quote could not be matched verbatim or closely to the cited extracted page text.',
-      );
-    }
-
     if (target.kind === 'obj' && target.obj) {
-      const checksRaw = (rawCandidate.objChecks ?? {}) as Record<string, unknown>;
+      if (!topLevelVerifiedAgainstPages) {
+        warnings.push(
+          validEvidencePages.length === 0
+            ? 'No valid extracted document page could be verified as supporting evidence.'
+            : 'Returned supporting quote could not be matched verbatim or closely to the cited extracted page text.',
+        );
+      }
+
+      const hasObjChecksObj = Boolean(
+        rawCandidate.objChecks &&
+          typeof rawCandidate.objChecks === 'object' &&
+          !Array.isArray(rawCandidate.objChecks),
+      );
+      const checksRaw = (hasObjChecksObj ? rawCandidate.objChecks : {}) as Record<string, unknown>;
+      const missingDiagnosticFields: string[] = [];
+
       const objChecks: ObjVerificationChecks = {
-        answerSupportedBySource: normalizeBoolean(checksRaw.answerSupportedBySource, false),
-        explanationAgreesWithAnswer: normalizeBoolean(checksRaw.explanationAgreesWithAnswer, false),
-        singleDefensibleAnswer: normalizeBoolean(checksRaw.singleDefensibleAnswer, false),
-        multiplePotentiallyCorrect: normalizeBoolean(checksRaw.multiplePotentiallyCorrect, false),
-        introducesUnsupportedInfo: normalizeBoolean(checksRaw.introducesUnsupportedInfo, true),
+        answerSupportedBySource: readOptionalBoolean(checksRaw.answerSupportedBySource),
+        explanationAgreesWithAnswer: readOptionalBoolean(checksRaw.explanationAgreesWithAnswer),
+        singleDefensibleAnswer: readOptionalBoolean(checksRaw.singleDefensibleAnswer),
+        multiplePotentiallyCorrect: readOptionalBoolean(checksRaw.multiplePotentiallyCorrect),
+        introducesUnsupportedInfo: readOptionalBoolean(checksRaw.introducesUnsupportedInfo),
       };
 
-      if (!objChecks.answerSupportedBySource) {
+      if (!hasObjChecksObj) {
+        missingDiagnosticFields.push('objChecks');
+      } else {
+        if (objChecks.answerSupportedBySource === null) {
+          missingDiagnosticFields.push('answerSupportedBySource');
+        }
+        if (objChecks.explanationAgreesWithAnswer === null) {
+          missingDiagnosticFields.push('explanationAgreesWithAnswer');
+        }
+        if (objChecks.singleDefensibleAnswer === null) {
+          missingDiagnosticFields.push('singleDefensibleAnswer');
+        }
+        if (objChecks.multiplePotentiallyCorrect === null) {
+          missingDiagnosticFields.push('multiplePotentiallyCorrect');
+        }
+        if (objChecks.introducesUnsupportedInfo === null) {
+          missingDiagnosticFields.push('introducesUnsupportedInfo');
+        }
+      }
+
+      if (objChecks.answerSupportedBySource === false) {
         warnings.push('Selected correct option is not directly supported by the extracted source text.');
       }
-      if (!objChecks.explanationAgreesWithAnswer) {
+      if (objChecks.explanationAgreesWithAnswer === false) {
         warnings.push('The explanation does not cleanly agree with the selected correct option.');
       }
-      if (objChecks.multiplePotentiallyCorrect || !objChecks.singleDefensibleAnswer) {
+      if (objChecks.multiplePotentiallyCorrect === true || objChecks.singleDefensibleAnswer === false) {
         warnings.push('More than one option may be defensible or the answer choice is ambiguous.');
       }
-      if (objChecks.introducesUnsupportedInfo) {
+      if (objChecks.introducesUnsupportedInfo === true) {
         warnings.push('Question or explanation introduces information not found in the uploaded document.');
       }
+      if (missingDiagnosticFields.length > 0) {
+        warnings.push(
+          `Verification diagnostics were incomplete (missing ${missingDiagnosticFields.join(', ')}). Unavailable checks require manual review.`,
+        );
+      }
+
+      const diagnosticsComplete = missingDiagnosticFields.length === 0;
 
       // Deterministic downgrade gate: never trust VERIFIED without full evidence & checks
       if (finalStatus !== 'VERIFICATION_FAILED') {
         const allObjChecksPass =
-          objChecks.answerSupportedBySource &&
-          objChecks.explanationAgreesWithAnswer &&
-          objChecks.singleDefensibleAnswer &&
-          !objChecks.multiplePotentiallyCorrect &&
-          !objChecks.introducesUnsupportedInfo;
+          diagnosticsComplete &&
+          objChecks.answerSupportedBySource === true &&
+          objChecks.explanationAgreesWithAnswer === true &&
+          objChecks.singleDefensibleAnswer === true &&
+          objChecks.multiplePotentiallyCorrect === false &&
+          objChecks.introducesUnsupportedInfo === false;
 
-        if (!objChecks.answerSupportedBySource && validEvidencePages.length === 0) {
+        if (objChecks.answerSupportedBySource === false && validEvidencePages.length === 0) {
           finalStatus = 'UNSUPPORTED';
-        } else if (!objChecks.answerSupportedBySource && finalStatus === 'VERIFIED') {
+        } else if (objChecks.answerSupportedBySource === false && finalStatus === 'VERIFIED') {
           finalStatus = 'UNSUPPORTED';
-        } else if (!originalCitedPagesValid && validEvidencePages.length === 0) {
+        } else if (!originalCitedPagesValid && validEvidencePages.length === 0 && diagnosticsComplete) {
           finalStatus = 'UNSUPPORTED';
-        } else if (!allObjChecksPass || !verifiedAgainstPages || !originalCitedPagesValid) {
+        } else if (!allObjChecksPass || !topLevelVerifiedAgainstPages || !originalCitedPagesValid) {
           if (finalStatus === 'VERIFIED') {
             finalStatus =
-              !objChecks.answerSupportedBySource || !verifiedAgainstPages && validEvidencePages.length === 0
+              objChecks.answerSupportedBySource === false ||
+              (!topLevelVerifiedAgainstPages && validEvidencePages.length === 0 && diagnosticsComplete)
                 ? 'UNSUPPORTED'
                 : 'NEEDS_REVIEW';
           }
@@ -823,7 +1094,9 @@ export function validateAndNormalizeVerificationPayload(input: {
               ? 'The extracted document does not adequately support this answer or its cited reference.'
               : finalStatus === 'VERIFICATION_FAILED'
                 ? 'Verification could not be completed reliably.'
-                : 'Review recommended before relying on this question for exam revision.';
+                : !diagnosticsComplete
+                  ? 'Verification diagnostics were incomplete; manual review is recommended before relying on this question.'
+                  : 'Review recommended before relying on this question for exam revision.';
       }
 
       byQuestionId.set(target.id, {
@@ -831,66 +1104,332 @@ export function validateAndNormalizeVerificationPayload(input: {
         verifiedAt,
         model: input.model,
         summary,
-        warnings,
+        warnings: normalizeWarnings(warnings),
         evidence: {
           documentName: input.documentName,
           pageNumbers: validEvidencePages.length > 0 ? validEvidencePages : target.citedPages,
-          excerpt: verifiedAgainstPages ? rawEvidenceExcerpt : '',
-          verifiedAgainstPages,
+          excerpt: topLevelVerifiedAgainstPages ? rawEvidenceExcerpt : '',
+          verifiedAgainstPages: topLevelVerifiedAgainstPages,
         },
         objChecks,
+        diagnosticsComplete,
+        ...(missingDiagnosticFields.length > 0 ? { missingDiagnosticFields } : {}),
         proposedObjCorrection,
         correctionState: proposedObjCorrection ? 'pending' : undefined,
       });
     } else if (target.kind === 'theory' && target.theory) {
-      const checksRaw = (rawCandidate.theoryChecks ?? {}) as Record<string, unknown>;
       const deterministicMarks = checkTheoryMarkingConsistency(target.theory);
-      const theoryChecks: TheoryVerificationChecks = {
-        modelAnswerSupported: normalizeBoolean(checksRaw.modelAnswerSupported, false),
-        markingPointsCorrespond: normalizeBoolean(checksRaw.markingPointsCorrespond, false),
-        coversImportantSourceInfo: normalizeBoolean(checksRaw.coversImportantSourceInfo, false),
-        markingAllocationConsistent:
-          deterministicMarks.consistent &&
-          normalizeBoolean(checksRaw.markingAllocationConsistent, true),
-        containsUnsupportedStatements: normalizeBoolean(checksRaw.containsUnsupportedStatements, true),
-      };
+      const isStructured =
+        target.theory.questionType === 'structured' &&
+        Array.isArray(target.theory.subsections) &&
+        target.theory.subsections.length > 0;
+
+      const hasTheoryChecksObj = Boolean(
+        rawCandidate.theoryChecks &&
+          typeof rawCandidate.theoryChecks === 'object' &&
+          !Array.isArray(rawCandidate.theoryChecks),
+      );
+      const checksRaw = (hasTheoryChecksObj ? rawCandidate.theoryChecks : {}) as Record<string, unknown>;
+      const missingDiagnosticFields: string[] = [];
+
+      const rawModelAnswerSupported = readOptionalBoolean(checksRaw.modelAnswerSupported);
+      const rawMarkingPointsCorrespond = readOptionalBoolean(checksRaw.markingPointsCorrespond);
+      const rawCoversImportantSourceInfo = readOptionalBoolean(checksRaw.coversImportantSourceInfo);
+      const rawMarkingAllocationConsistent = readOptionalBoolean(checksRaw.markingAllocationConsistent);
+      const rawContainsUnsupportedStatements = readOptionalBoolean(
+        checksRaw.containsUnsupportedStatements,
+      );
+
+      if (!hasTheoryChecksObj) {
+        missingDiagnosticFields.push('theoryChecks');
+      } else {
+        if (rawModelAnswerSupported === null) missingDiagnosticFields.push('modelAnswerSupported');
+        if (rawMarkingPointsCorrespond === null) missingDiagnosticFields.push('markingPointsCorrespond');
+        if (rawCoversImportantSourceInfo === null) missingDiagnosticFields.push('coversImportantSourceInfo');
+        if (rawMarkingAllocationConsistent === null) {
+          missingDiagnosticFields.push('markingAllocationConsistent');
+        }
+        if (rawContainsUnsupportedStatements === null) {
+          missingDiagnosticFields.push('containsUnsupportedStatements');
+        }
+      }
+
+      let modelAnswerSupported: boolean | null = rawModelAnswerSupported;
+      let markingPointsCorrespond: boolean | null = rawMarkingPointsCorrespond;
+      let coversImportantSourceInfo: boolean | null = rawCoversImportantSourceInfo;
+      let markingAllocationConsistent: boolean | null = !deterministicMarks.consistent
+        ? false
+        : rawMarkingAllocationConsistent;
+      let containsUnsupportedStatements: boolean | null = rawContainsUnsupportedStatements;
 
       if (!deterministicMarks.consistent && deterministicMarks.reason) {
         warnings.push(deterministicMarks.reason);
-      } else if (!theoryChecks.markingAllocationConsistent) {
+      } else if (markingAllocationConsistent === false) {
         warnings.push('Suggested marking allocation is internally inconsistent with the question prompt.');
       }
-      if (!theoryChecks.modelAnswerSupported) {
+
+      if (modelAnswerSupported === false) {
         warnings.push('Model answer is not adequately supported by the uploaded source pages.');
       }
-      if (!theoryChecks.markingPointsCorrespond) {
+      if (markingPointsCorrespond === false) {
         warnings.push('One or more marking points do not correspond cleanly to the question requirements.');
       }
-      if (!theoryChecks.coversImportantSourceInfo) {
+      if (coversImportantSourceInfo === false) {
         warnings.push('Model answer omits key source details from the cited pages.');
       }
-      if (theoryChecks.containsUnsupportedStatements) {
+      if (containsUnsupportedStatements === true) {
         warnings.push('Model answer contains statements not grounded in the uploaded material.');
       }
 
+      // Structured multi-part subsection evaluation and multi-page evidence handling
+      let subsectionResults: SubsectionVerificationResult[] | undefined;
+      let subsectionEvidence: SubsectionEvidenceEntry[] | undefined;
+      let allSubsectionsGrounded = true;
+      let allSubsectionsChecksPass = true;
+      const combinedPageSet = new Set<number>(validEvidencePages);
+
+      if (isStructured && target.theory.subsections) {
+        const rawSubList = Array.isArray(rawCandidate.subsectionResults)
+          ? rawCandidate.subsectionResults
+          : [];
+        const rawSubByLabel = new Map<string, Record<string, unknown>>();
+        for (const entry of rawSubList) {
+          if (!entry || typeof entry !== 'object') continue;
+          const rec = entry as Record<string, unknown>;
+          const label =
+            typeof rec.label === 'string' ? normalizeSubsectionLabelForMatch(rec.label) : '';
+          if (label) {
+            rawSubByLabel.set(label, rec);
+          }
+        }
+
+        subsectionResults = [];
+        subsectionEvidence = [];
+
+        if (rawSubList.length === 0) {
+          missingDiagnosticFields.push('subsectionResults');
+          allSubsectionsGrounded = false;
+          allSubsectionsChecksPass = false;
+          warnings.push(
+            'Subsection-level verification evidence was not returned for this multi-part structured question; manual review is recommended.',
+          );
+        } else {
+          for (const sub of target.theory.subsections) {
+            const subLabel = normalizeSubsectionLabelForMatch(sub.label);
+            const rawSub = rawSubByLabel.get(subLabel);
+            if (!rawSub) {
+              missingDiagnosticFields.push(`subsectionResults(${subLabel})`);
+              allSubsectionsGrounded = false;
+              allSubsectionsChecksPass = false;
+              warnings.push(
+                `Subsection (${subLabel}) could not be verified with subsection-level source evidence; manual review is recommended.`,
+              );
+              subsectionResults.push({
+                label: subLabel,
+                modelAnswerSupported: null,
+                markingPointsCorrespond: null,
+                coversImportantSourceInfo: null,
+                markingAllocationConsistent: deterministicMarks.consistent ? null : false,
+                containsUnsupportedStatements: null,
+                evidencePageNumbers: [],
+                evidenceExcerpt: '',
+                verifiedAgainstPages: false,
+              });
+              subsectionEvidence.push({
+                label: subLabel,
+                pageNumbers: [],
+                excerpt: '',
+                verifiedAgainstPages: false,
+              });
+              continue;
+            }
+
+            const subModelSupported = readOptionalBoolean(rawSub.modelAnswerSupported);
+            const subMarkingCorrespond = readOptionalBoolean(rawSub.markingPointsCorrespond);
+            const subCoversInfo = readOptionalBoolean(rawSub.coversImportantSourceInfo);
+            const subMarkConsistent = !deterministicMarks.consistent
+              ? false
+              : readOptionalBoolean(rawSub.markingAllocationConsistent);
+            const subUnsupported = readOptionalBoolean(rawSub.containsUnsupportedStatements);
+
+            if (subModelSupported === null) missingDiagnosticFields.push(`subsection(${subLabel}).modelAnswerSupported`);
+            if (subMarkingCorrespond === null) missingDiagnosticFields.push(`subsection(${subLabel}).markingPointsCorrespond`);
+            if (subCoversInfo === null) missingDiagnosticFields.push(`subsection(${subLabel}).coversImportantSourceInfo`);
+            if (subMarkConsistent === null) missingDiagnosticFields.push(`subsection(${subLabel}).markingAllocationConsistent`);
+            if (subUnsupported === null) missingDiagnosticFields.push(`subsection(${subLabel}).containsUnsupportedStatements`);
+
+            const subPages =
+              validateProposedPages(rawSub.evidencePageNumbers, extractablePageSet) ?? [];
+            for (const p of subPages) combinedPageSet.add(p);
+
+            const subRawExcerpt =
+              typeof rawSub.evidenceExcerpt === 'string'
+                ? rawSub.evidenceExcerpt.trim().slice(0, 320)
+                : '';
+            const subVerifiedAgainstPages =
+              subPages.length > 0 &&
+              isQuoteGroundedInPages(subRawExcerpt, input.pageTextByNumber, subPages);
+
+            const subWarningText =
+              typeof rawSub.warning === 'string' && rawSub.warning.trim().length > 0
+                ? rawSub.warning.trim()
+                : undefined;
+
+            if (!subVerifiedAgainstPages) {
+              allSubsectionsGrounded = false;
+              warnings.push(
+                subPages.length === 0
+                  ? `Subsection (${subLabel}) lacks a valid extracted source page supporting its answer.`
+                  : `Subsection (${subLabel}) supporting quote could not be confirmed on page${subPages.length === 1 ? '' : 's'} ${subPages.join(', ')}.`,
+              );
+            }
+
+            if (subModelSupported === false) {
+              allSubsectionsChecksPass = false;
+              modelAnswerSupported = false;
+              warnings.push(
+                `Part (${subLabel}) model answer is not adequately supported by the uploaded source pages.`,
+              );
+            }
+            if (subMarkingCorrespond === false) {
+              allSubsectionsChecksPass = false;
+              markingPointsCorrespond = false;
+              warnings.push(
+                `Part (${subLabel}) marking points do not correspond cleanly to part (${subLabel}) requirements.`,
+              );
+            }
+            if (subCoversInfo === false) {
+              allSubsectionsChecksPass = false;
+              coversImportantSourceInfo = false;
+              warnings.push(
+                `Part (${subLabel}) model answer omits key source details from the cited pages.`,
+              );
+            }
+            if (subMarkConsistent === false) {
+              allSubsectionsChecksPass = false;
+              markingAllocationConsistent = false;
+            }
+            if (subUnsupported === true) {
+              allSubsectionsChecksPass = false;
+              containsUnsupportedStatements = true;
+              warnings.push(
+                `Part (${subLabel}) model answer contains statements not grounded in the uploaded material.`,
+              );
+            }
+            if (subWarningText) {
+              warnings.push(subWarningText);
+            }
+
+            if (
+              subModelSupported !== true ||
+              subMarkingCorrespond !== true ||
+              subCoversInfo !== true ||
+              subMarkConsistent !== true ||
+              subUnsupported !== false
+            ) {
+              allSubsectionsChecksPass = false;
+            }
+
+            subsectionResults.push({
+              label: subLabel,
+              modelAnswerSupported: subModelSupported,
+              markingPointsCorrespond: subMarkingCorrespond,
+              coversImportantSourceInfo: subCoversInfo,
+              markingAllocationConsistent: subMarkConsistent,
+              containsUnsupportedStatements: subUnsupported,
+              evidencePageNumbers: subPages,
+              evidenceExcerpt: subVerifiedAgainstPages ? subRawExcerpt : '',
+              verifiedAgainstPages: subVerifiedAgainstPages,
+              ...(subWarningText ? { warning: subWarningText } : {}),
+            });
+            subsectionEvidence.push({
+              label: subLabel,
+              pageNumbers: subPages,
+              excerpt: subVerifiedAgainstPages ? subRawExcerpt : '',
+              verifiedAgainstPages: subVerifiedAgainstPages,
+            });
+          }
+        }
+      }
+
+      const combinedEvidencePages = Array.from(combinedPageSet).sort((a, b) => a - b);
+
+      let finalVerifiedAgainstPages = topLevelVerifiedAgainstPages;
+      let finalEvidenceExcerpt = topLevelVerifiedAgainstPages ? rawEvidenceExcerpt : '';
+
+      if (isStructured) {
+        const groundedPartExcerpts = (subsectionEvidence ?? [])
+          .filter((entry) => entry.verifiedAgainstPages && entry.excerpt.length > 0)
+          .map((entry) => `Part (${entry.label}): ${entry.excerpt}`);
+
+        if (groundedPartExcerpts.length > 0) {
+          finalEvidenceExcerpt = groundedPartExcerpts.join(' | ');
+        }
+
+        if (subsectionResults && subsectionResults.length > 0) {
+          finalVerifiedAgainstPages = allSubsectionsGrounded;
+        } else {
+          finalVerifiedAgainstPages = false;
+        }
+
+        if (!finalVerifiedAgainstPages && combinedEvidencePages.length === 0) {
+          warnings.push('No valid extracted document page could be verified as supporting evidence.');
+        }
+      } else if (!topLevelVerifiedAgainstPages) {
+        warnings.push(
+          validEvidencePages.length === 0
+            ? 'No valid extracted document page could be verified as supporting evidence.'
+            : 'Returned supporting quote could not be matched verbatim or closely to the cited extracted page text.',
+        );
+      }
+
+      if (missingDiagnosticFields.length > 0) {
+        warnings.push(
+          `Verification diagnostics were incomplete (missing ${missingDiagnosticFields.join(', ')}). Unavailable checks require manual review.`,
+        );
+      }
+
+      const theoryChecks: TheoryVerificationChecks = {
+        modelAnswerSupported,
+        markingPointsCorrespond,
+        coversImportantSourceInfo,
+        markingAllocationConsistent,
+        containsUnsupportedStatements,
+      };
+
+      const diagnosticsComplete = missingDiagnosticFields.length === 0;
+
       if (finalStatus !== 'VERIFICATION_FAILED') {
         const allTheoryChecksPass =
-          theoryChecks.modelAnswerSupported &&
-          theoryChecks.markingPointsCorrespond &&
-          theoryChecks.coversImportantSourceInfo &&
-          theoryChecks.markingAllocationConsistent &&
-          !theoryChecks.containsUnsupportedStatements;
+          diagnosticsComplete &&
+          theoryChecks.modelAnswerSupported === true &&
+          theoryChecks.markingPointsCorrespond === true &&
+          theoryChecks.coversImportantSourceInfo === true &&
+          theoryChecks.markingAllocationConsistent === true &&
+          theoryChecks.containsUnsupportedStatements === false &&
+          (!isStructured || allSubsectionsChecksPass);
 
-        if (!theoryChecks.modelAnswerSupported && validEvidencePages.length === 0) {
+        if (theoryChecks.modelAnswerSupported === false && combinedEvidencePages.length === 0) {
           finalStatus = 'UNSUPPORTED';
-        } else if (!theoryChecks.modelAnswerSupported && finalStatus === 'VERIFIED') {
+        } else if (theoryChecks.modelAnswerSupported === false && finalStatus === 'VERIFIED') {
           finalStatus = 'UNSUPPORTED';
-        } else if (!originalCitedPagesValid && validEvidencePages.length === 0) {
+        } else if (
+          !originalCitedPagesValid &&
+          combinedEvidencePages.length === 0 &&
+          diagnosticsComplete
+        ) {
           finalStatus = 'UNSUPPORTED';
-        } else if (!allTheoryChecksPass || !verifiedAgainstPages || !originalCitedPagesValid) {
+        } else if (
+          !allTheoryChecksPass ||
+          !finalVerifiedAgainstPages ||
+          !originalCitedPagesValid
+        ) {
           if (finalStatus === 'VERIFIED') {
             finalStatus =
-              !theoryChecks.modelAnswerSupported || (!verifiedAgainstPages && validEvidencePages.length === 0)
+              theoryChecks.modelAnswerSupported === false ||
+              (!finalVerifiedAgainstPages &&
+                combinedEvidencePages.length === 0 &&
+                diagnosticsComplete)
                 ? 'UNSUPPORTED'
                 : 'NEEDS_REVIEW';
           }
@@ -909,12 +1448,14 @@ export function validateAndNormalizeVerificationPayload(input: {
       if (!summary) {
         summary =
           finalStatus === 'VERIFIED'
-            ? `Model answer, marking points, and mark breakdown align with source page${validEvidencePages.length === 1 ? '' : 's'} ${validEvidencePages.join(', ')}.`
+            ? `Model answer, marking points, and mark breakdown align with source page${combinedEvidencePages.length === 1 ? '' : 's'} ${combinedEvidencePages.join(', ')}.`
             : finalStatus === 'UNSUPPORTED'
               ? 'The extracted document does not adequately support the model answer or cited pages.'
               : finalStatus === 'VERIFICATION_FAILED'
                 ? 'Verification could not be completed reliably.'
-                : 'Review recommended for unsupported statements, missing details, or marking consistency.';
+                : !diagnosticsComplete
+                  ? 'Verification diagnostics were incomplete or subsection evidence could not be fully confirmed; review recommended.'
+                  : 'Review recommended for unsupported statements, missing details, or marking consistency.';
       }
 
       byQuestionId.set(target.id, {
@@ -922,14 +1463,21 @@ export function validateAndNormalizeVerificationPayload(input: {
         verifiedAt,
         model: input.model,
         summary,
-        warnings,
+        warnings: normalizeWarnings(warnings),
         evidence: {
           documentName: input.documentName,
-          pageNumbers: validEvidencePages.length > 0 ? validEvidencePages : target.citedPages,
-          excerpt: verifiedAgainstPages ? rawEvidenceExcerpt : '',
-          verifiedAgainstPages,
+          pageNumbers:
+            combinedEvidencePages.length > 0 ? combinedEvidencePages : target.citedPages,
+          excerpt: finalEvidenceExcerpt,
+          verifiedAgainstPages: finalVerifiedAgainstPages,
+          ...(subsectionEvidence && subsectionEvidence.length > 0
+            ? { subsectionEvidence }
+            : {}),
         },
         theoryChecks,
+        diagnosticsComplete,
+        ...(missingDiagnosticFields.length > 0 ? { missingDiagnosticFields } : {}),
+        ...(subsectionResults && subsectionResults.length > 0 ? { subsectionResults } : {}),
         proposedTheoryCorrection,
         correctionState: proposedTheoryCorrection ? 'pending' : undefined,
       });

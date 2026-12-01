@@ -555,8 +555,11 @@ function buildChunkPrompt(
     .join('\n\n');
 }
 
-function createDefaultGeminiInvoker(responseSchema: unknown = OBJ_GENERATION_RESPONSE_SCHEMA): GeminiChunkInvoker {
-  const client = createGeminiClient();
+function createDefaultGeminiInvoker(
+  responseSchema: unknown = OBJ_GENERATION_RESPONSE_SCHEMA,
+  existingClient?: GoogleGenAI,
+): GeminiChunkInvoker {
+  const client = existingClient ?? createGeminiClient();
   return async ({ model, systemInstruction, contents, maxOutputTokens, signal }) => {
     const response = await client.models.generateContent({
       model,
@@ -1528,106 +1531,173 @@ export async function generateTheoryQuestionsWithGemini(
   }
 }
 
-export const VERIFICATION_RESPONSE_SCHEMA = {
-  type: Type.OBJECT,
-  properties: {
-    results: {
-      type: Type.ARRAY,
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          questionId: { type: Type.STRING },
-          status: { type: Type.STRING },
-          summary: { type: Type.STRING },
-          warnings: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-          },
-          evidencePageNumbers: {
-            type: Type.ARRAY,
-            items: { type: Type.INTEGER },
-          },
-          evidenceExcerpt: { type: Type.STRING },
-          objChecks: {
-            type: Type.OBJECT,
-            properties: {
-              answerSupportedBySource: { type: Type.BOOLEAN },
-              explanationAgreesWithAnswer: { type: Type.BOOLEAN },
-              singleDefensibleAnswer: { type: Type.BOOLEAN },
-              multiplePotentiallyCorrect: { type: Type.BOOLEAN },
-              introducesUnsupportedInfo: { type: Type.BOOLEAN },
+export function buildVerificationResponseSchema(options?: {
+  batchHasObj?: boolean;
+  batchHasTheory?: boolean;
+  allTheoryStructured?: boolean;
+}) {
+  const itemRequired = [
+    'questionId',
+    'status',
+    'summary',
+    'warnings',
+    'evidencePageNumbers',
+    'evidenceExcerpt',
+  ];
+  if (options?.batchHasObj && !options?.batchHasTheory) {
+    itemRequired.push('objChecks');
+  }
+  if (options?.batchHasTheory && !options?.batchHasObj) {
+    itemRequired.push('theoryChecks');
+    if (options.allTheoryStructured) {
+      itemRequired.push('subsectionResults');
+    }
+  }
+
+  return {
+    type: Type.OBJECT,
+    properties: {
+      results: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            questionId: { type: Type.STRING },
+            status: {
+              type: Type.STRING,
+              format: 'enum',
+              enum: ['VERIFIED', 'NEEDS_REVIEW', 'UNSUPPORTED'],
             },
-          },
-          theoryChecks: {
-            type: Type.OBJECT,
-            properties: {
-              modelAnswerSupported: { type: Type.BOOLEAN },
-              markingPointsCorrespond: { type: Type.BOOLEAN },
-              coversImportantSourceInfo: { type: Type.BOOLEAN },
-              markingAllocationConsistent: { type: Type.BOOLEAN },
-              containsUnsupportedStatements: { type: Type.BOOLEAN },
+            summary: { type: Type.STRING },
+            warnings: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
             },
-          },
-          proposedCorrection: {
-            type: Type.OBJECT,
-            properties: {
-              rationale: { type: Type.STRING },
-              correctAnswer: { type: Type.STRING },
-              explanation: { type: Type.STRING },
-              modelAnswer: { type: Type.STRING },
-              keyPoints: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
+            evidencePageNumbers: {
+              type: Type.ARRAY,
+              items: { type: Type.INTEGER },
+            },
+            evidenceExcerpt: { type: Type.STRING },
+            objChecks: {
+              type: Type.OBJECT,
+              properties: {
+                answerSupportedBySource: { type: Type.BOOLEAN },
+                explanationAgreesWithAnswer: { type: Type.BOOLEAN },
+                singleDefensibleAnswer: { type: Type.BOOLEAN },
+                multiplePotentiallyCorrect: { type: Type.BOOLEAN },
+                introducesUnsupportedInfo: { type: Type.BOOLEAN },
               },
-              markingGuide: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    criterion: { type: Type.STRING },
-                    marks: { type: Type.INTEGER },
+              required: [
+                'answerSupportedBySource',
+                'explanationAgreesWithAnswer',
+                'singleDefensibleAnswer',
+                'multiplePotentiallyCorrect',
+                'introducesUnsupportedInfo',
+              ],
+            },
+            theoryChecks: {
+              type: Type.OBJECT,
+              properties: {
+                modelAnswerSupported: { type: Type.BOOLEAN },
+                markingPointsCorrespond: { type: Type.BOOLEAN },
+                coversImportantSourceInfo: { type: Type.BOOLEAN },
+                markingAllocationConsistent: { type: Type.BOOLEAN },
+                containsUnsupportedStatements: { type: Type.BOOLEAN },
+              },
+              required: [
+                'modelAnswerSupported',
+                'markingPointsCorrespond',
+                'coversImportantSourceInfo',
+                'markingAllocationConsistent',
+                'containsUnsupportedStatements',
+              ],
+            },
+            subsectionResults: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  label: { type: Type.STRING },
+                  modelAnswerSupported: { type: Type.BOOLEAN },
+                  markingPointsCorrespond: { type: Type.BOOLEAN },
+                  coversImportantSourceInfo: { type: Type.BOOLEAN },
+                  markingAllocationConsistent: { type: Type.BOOLEAN },
+                  containsUnsupportedStatements: { type: Type.BOOLEAN },
+                  evidencePageNumbers: {
+                    type: Type.ARRAY,
+                    items: { type: Type.INTEGER },
                   },
-                  required: ['criterion', 'marks'],
+                  evidenceExcerpt: { type: Type.STRING },
+                  warning: { type: Type.STRING },
                 },
+                required: [
+                  'label',
+                  'modelAnswerSupported',
+                  'markingPointsCorrespond',
+                  'coversImportantSourceInfo',
+                  'markingAllocationConsistent',
+                  'containsUnsupportedStatements',
+                  'evidencePageNumbers',
+                  'evidenceExcerpt',
+                ],
               },
-              subsections: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    label: { type: Type.STRING },
-                    prompt: { type: Type.STRING },
-                    marks: { type: Type.INTEGER },
-                    modelAnswer: { type: Type.STRING },
-                    keyPoints: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
+            },
+            proposedCorrection: {
+              type: Type.OBJECT,
+              properties: {
+                rationale: { type: Type.STRING },
+                correctAnswer: { type: Type.STRING },
+                explanation: { type: Type.STRING },
+                modelAnswer: { type: Type.STRING },
+                keyPoints: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                markingGuide: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      criterion: { type: Type.STRING },
+                      marks: { type: Type.INTEGER },
                     },
+                    required: ['criterion', 'marks'],
                   },
-                  required: ['label', 'prompt', 'marks', 'modelAnswer', 'keyPoints'],
                 },
+                subsections: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      label: { type: Type.STRING },
+                      prompt: { type: Type.STRING },
+                      marks: { type: Type.INTEGER },
+                      modelAnswer: { type: Type.STRING },
+                      keyPoints: {
+                        type: Type.ARRAY,
+                        items: { type: Type.STRING },
+                      },
+                    },
+                    required: ['label', 'prompt', 'marks', 'modelAnswer', 'keyPoints'],
+                  },
+                },
+                sourcePageNumbers: {
+                  type: Type.ARRAY,
+                  items: { type: Type.INTEGER },
+                },
+                sourceExcerpt: { type: Type.STRING },
               },
-              sourcePageNumbers: {
-                type: Type.ARRAY,
-                items: { type: Type.INTEGER },
-              },
-              sourceExcerpt: { type: Type.STRING },
             },
           },
+          required: itemRequired,
         },
-        required: [
-          'questionId',
-          'status',
-          'summary',
-          'warnings',
-          'evidencePageNumbers',
-          'evidenceExcerpt',
-        ],
       },
     },
-  },
-  required: ['results'],
-};
+    required: ['results'],
+  };
+}
+
+export const VERIFICATION_RESPONSE_SCHEMA = buildVerificationResponseSchema();
 
 const activeVerificationLocks = new Set<string>();
 
@@ -1640,23 +1710,27 @@ function buildVerificationSystemInstruction(payload: VerificationRequestPayload)
     'You are ExamForge Source Auditor, an academic quality-assurance reviewer verifying university exam questions strictly against extracted PDF source pages.',
     `Document: "${payload.documentTitle}".`,
     'STRICT VERIFICATION RULES:',
-    '1. Verify ONLY against the [PAGE N] text provided in each request. NEVER use external knowledge or invent quotations or page numbers.',
+    '1. Verify ONLY against the [PAGE N] text provided in each request. NEVER use external knowledge, NEVER invent quotations or page numbers, and NEVER guess or default any boolean check or status when evidence is unclear.',
     '2. Return one entry in "results" for EVERY questionId submitted.',
     '3. Allowed status values: "VERIFIED", "NEEDS_REVIEW", or "UNSUPPORTED".',
     '4. Always provide evidencePageNumbers (valid integers from [PAGE N]) and a verbatim evidenceExcerpt copied directly from those pages when support exists. If no supporting text exists, leave evidenceExcerpt empty and evidencePageNumbers empty.',
-    '5. For OBJ questions, populate objChecks strictly:',
+    '5. For EVERY OBJ question (kind="obj"), you MUST populate objChecks with ALL FIVE boolean fields explicitly:',
     '   - answerSupportedBySource: true ONLY if the selected correctAnswer is directly backed by the source pages.',
     '   - explanationAgreesWithAnswer: true ONLY if the explanation matches and defends the selected correctAnswer.',
     '   - singleDefensibleAnswer: true ONLY if exactly one option is defensible given the source.',
     '   - multiplePotentiallyCorrect: true if 2+ options could reasonably be argued correct.',
     '   - introducesUnsupportedInfo: true if the prompt, answer, or explanation introduces facts absent from the source.',
-    '6. For Theory questions, populate theoryChecks strictly:',
-    '   - modelAnswerSupported: true ONLY if the model answer is substantiated by the source pages.',
-    '   - markingPointsCorrespond: true ONLY if keyPoints and markingGuide criteria match what the prompt asks.',
-    '   - coversImportantSourceInfo: true ONLY if the model answer captures the essential points on the cited page(s).',
-    '   - markingAllocationConsistent: true ONLY if criterion marks and subsection marks sum consistently to total marks.',
-    '   - containsUnsupportedStatements: true if the model answer includes claims unsupported by the source.',
-    '7. Whenever status is "NEEDS_REVIEW" or "UNSUPPORTED" AND a grounded fix exists within the provided pages, include proposedCorrection with a clear rationale and only the corrected fields. NEVER omit warnings explaining every defect.',
+    '6. For EVERY Theory question (kind="theory"), you MUST populate theoryChecks with ALL FIVE boolean fields explicitly:',
+    '   - modelAnswerSupported: true ONLY if the model answer (and all subsection model answers, for structured questions) is substantiated by the source pages.',
+    '   - markingPointsCorrespond: true ONLY if keyPoints and markingGuide criteria match what the overall prompt AND every subsection prompt ask.',
+    '   - coversImportantSourceInfo: true ONLY if the model answer captures the essential points on the cited page(s) for each assessed part.',
+    '   - markingAllocationConsistent: true ONLY if markingGuide criterion marks sum to total marks AND (for structured questions) subsection marks sum to total marks and markingGuide entries align with subsection mark allocations.',
+    '   - containsUnsupportedStatements: true if the model answer (or any subsection model answer) includes claims unsupported by the source.',
+    '7. For EVERY "structured" Theory question (questionType="structured"), you MUST ALSO evaluate each subsection independently and return subsectionResults (one entry per subsection label "a", "b", ...):',
+    '   - Check the overall question prompt, each subsection prompt, subsection-specific keyPoints, subsection marks allocation, and whether markingGuide entries address that subsection.',
+    '   - Provide each subsection\'s own evidencePageNumbers and verbatim evidenceExcerpt from the [PAGE N] text supporting that specific subsection.',
+    '   - If any subsection lacks clear page-level support or omits key source points, report that specifically in subsectionResults and warnings and set status to "NEEDS_REVIEW" or "UNSUPPORTED" instead of "VERIFIED".',
+    '8. Whenever status is "NEEDS_REVIEW" or "UNSUPPORTED" AND a grounded fix exists within the provided pages, include proposedCorrection with a clear rationale and only the corrected fields. NEVER omit warnings explaining every defect.',
   ].join('\n');
 }
 
@@ -1850,9 +1924,8 @@ export async function verifyQuestionsWithGemini(
       );
     }
 
-    // 6. Prepare invoker BEFORE reserving quota
-    const invokeBatch =
-      options.invoker ?? createDefaultGeminiInvoker(VERIFICATION_RESPONSE_SCHEMA);
+    // 6. Prepare Gemini client/invoker BEFORE reserving quota
+    const defaultClient = options.invoker ? undefined : createGeminiClient();
 
     // 7. Atomically reserve verification quota slot (only committed when >= 1 batch succeeds)
     const reservationResult = ledger.reserveQuota(
@@ -1920,10 +1993,22 @@ export async function verifyQuestionsWithGemini(
         const contents = buildVerificationBatchPrompt(batch);
         const batchObjCount = batch.items.filter((i) => i.kind === 'obj').length;
         const batchTheoryCount = batch.items.filter((i) => i.kind === 'theory').length;
+        const batchStructuredCount = batch.items.filter(
+          (i) => i.kind === 'theory' && i.theory?.questionType === 'structured',
+        ).length;
         const maxOutputTokens = calculateVerificationMaxOutputTokens(
           batchObjCount,
           batchTheoryCount,
+          batchStructuredCount,
         );
+        const batchSchema = buildVerificationResponseSchema({
+          batchHasObj: batchObjCount > 0,
+          batchHasTheory: batchTheoryCount > 0,
+          allTheoryStructured:
+            batchTheoryCount > 0 && batchStructuredCount === batchTheoryCount,
+        });
+        const invokeBatch =
+          options.invoker ?? createDefaultGeminiInvoker(batchSchema, defaultClient);
 
         let batchOutput: GeminiChunkCallOutput;
         try {

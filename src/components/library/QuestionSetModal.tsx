@@ -34,8 +34,11 @@ import {
   acceptProposedCorrectionInSet,
   applyVerificationResultsToSet,
   computeVerificationSummary,
+  getObjCheckDisplayRows,
+  getTheoryCheckDisplayRows,
   isQuestionNeedingAttention,
   rejectProposedCorrectionInSet,
+  type VerificationCheckDisplayRow,
 } from '../../utils/verification';
 
 interface QuestionSetModalProps {
@@ -504,16 +507,40 @@ export const QuestionSetModal: React.FC<QuestionSetModalProps> = ({
     );
   };
 
-  const renderCheckRow = (passed: boolean, label: string) => (
-    <li className="flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300">
-      {passed ? (
-        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-      ) : (
-        <XCircle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
-      )}
-      <span>{label}</span>
-    </li>
-  );
+  const renderCheckRow = (row: VerificationCheckDisplayRow) => {
+    const isPassed = row.outcome === 'passed';
+    const isFailed = row.outcome === 'failed';
+    return (
+      <li
+        key={row.key}
+        className={`flex items-center gap-1.5 text-xs ${
+          isPassed
+            ? 'text-slate-700 dark:text-slate-300'
+            : isFailed
+              ? 'font-medium text-amber-900 dark:text-amber-200'
+              : 'italic text-slate-500 dark:text-slate-400'
+        }`}
+      >
+        {isPassed ? (
+          <CheckCircle2
+            className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+            aria-hidden="true"
+          />
+        ) : isFailed ? (
+          <XCircle
+            className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+            aria-hidden="true"
+          />
+        ) : (
+          <AlertTriangle
+            className="h-3.5 w-3.5 shrink-0 text-slate-400 dark:text-slate-500"
+            aria-hidden="true"
+          />
+        )}
+        <span>{row.label}</span>
+      </li>
+    );
+  };
 
   const renderVerificationBlock = (
     question: ObjectiveQuestion | TheoryQuestion,
@@ -590,54 +617,76 @@ export const QuestionSetModal: React.FC<QuestionSetModalProps> = ({
               {verification.summary}
             </p>
 
+            {verification.diagnosticsComplete === false && (
+              <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
+                <span className="font-semibold">Incomplete Diagnostics:</span> Verification checks could not be completed for all fields
+                {verification.missingDiagnosticFields?.length
+                  ? ` (${verification.missingDiagnosticFields.join(', ')})`
+                  : ''}
+                . Unavailable checks are shown neutrally and not treated as verified.
+              </div>
+            )}
+
             {verification.objChecks && (
               <ul className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                {renderCheckRow(
-                  verification.objChecks.answerSupportedBySource,
-                  'Answer supported by source',
-                )}
-                {renderCheckRow(
-                  verification.objChecks.explanationAgreesWithAnswer,
-                  'Explanation matches selected answer',
-                )}
-                {renderCheckRow(
-                  verification.objChecks.singleDefensibleAnswer,
-                  'Single defensible answer',
-                )}
-                {renderCheckRow(
-                  !verification.objChecks.multiplePotentiallyCorrect,
-                  'No multiple valid options',
-                )}
-                {renderCheckRow(
-                  !verification.objChecks.introducesUnsupportedInfo,
-                  'No unsupported external claims',
-                )}
+                {getObjCheckDisplayRows(verification.objChecks).map(renderCheckRow)}
               </ul>
             )}
 
             {verification.theoryChecks && (
               <ul className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                {renderCheckRow(
-                  verification.theoryChecks.modelAnswerSupported,
-                  'Model answer supported by source',
-                )}
-                {renderCheckRow(
-                  verification.theoryChecks.markingPointsCorrespond,
-                  'Marking points match prompt',
-                )}
-                {renderCheckRow(
-                  verification.theoryChecks.coversImportantSourceInfo,
-                  'Covers key source points',
-                )}
-                {renderCheckRow(
-                  verification.theoryChecks.markingAllocationConsistent,
-                  'Mark allocation consistent',
-                )}
-                {renderCheckRow(
-                  !verification.theoryChecks.containsUnsupportedStatements,
-                  'No unsupported statements',
-                )}
+                {getTheoryCheckDisplayRows(verification.theoryChecks).map(renderCheckRow)}
               </ul>
+            )}
+
+            {verification.subsectionResults && verification.subsectionResults.length > 0 && (
+              <div className="space-y-2 rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
+                <p className="font-semibold text-slate-800 dark:text-slate-200">
+                  Subsection Verification Breakdown
+                </p>
+                <div className="space-y-2">
+                  {verification.subsectionResults.map((sub) => {
+                    const subPassed =
+                      sub.verifiedAgainstPages &&
+                      sub.modelAnswerSupported === true &&
+                      sub.markingPointsCorrespond === true &&
+                      sub.coversImportantSourceInfo === true &&
+                      sub.markingAllocationConsistent === true &&
+                      sub.containsUnsupportedStatements === false;
+                    return (
+                      <div
+                        key={sub.label}
+                        className="rounded-md border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 font-mono font-semibold text-slate-900 dark:text-slate-100">
+                            {subPassed ? (
+                              <CheckCircle2
+                                className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <AlertTriangle
+                                className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span>Part ({sub.label})</span>
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-600 tabular-nums dark:text-slate-400">
+                            {sub.evidencePageNumbers.length > 0
+                              ? `Page${sub.evidencePageNumbers.length === 1 ? '' : 's'} ${sub.evidencePageNumbers.join(', ')}`
+                              : 'No verified page'}
+                          </span>
+                        </div>
+                        {sub.warning && (
+                          <p className="mt-1 text-amber-800 dark:text-amber-300">{sub.warning}</p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
             )}
 
             {verification.warnings.length > 0 && (
@@ -658,7 +707,33 @@ export const QuestionSetModal: React.FC<QuestionSetModalProps> = ({
                   ? ` · Page${verification.evidence.pageNumbers.length === 1 ? '' : 's'} ${verification.evidence.pageNumbers.join(', ')}`
                   : ' · No matching page'}
               </p>
-              {verification.evidence.excerpt ? (
+              {verification.evidence.subsectionEvidence &&
+              verification.evidence.subsectionEvidence.length > 0 ? (
+                <div className="mt-2 space-y-2">
+                  {verification.evidence.subsectionEvidence.map((entry) => (
+                    <div
+                      key={entry.label}
+                      className="border-t border-slate-100 pt-1.5 first:border-t-0 first:pt-0 dark:border-slate-800"
+                    >
+                      <p className="font-mono text-[11px] font-semibold text-slate-800 dark:text-slate-200">
+                        Part ({entry.label})
+                        {entry.pageNumbers.length > 0
+                          ? ` · Page${entry.pageNumbers.length === 1 ? '' : 's'} ${entry.pageNumbers.join(', ')}`
+                          : ' · No matching page'}
+                      </p>
+                      {entry.excerpt ? (
+                        <p className="mt-0.5 leading-relaxed text-slate-700 dark:text-slate-300">
+                          “{entry.excerpt}”
+                        </p>
+                      ) : (
+                        <p className="mt-0.5 text-slate-500 dark:text-slate-400">
+                          No verbatim matching excerpt confirmed for part ({entry.label}).
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : verification.evidence.excerpt ? (
                 <p className="mt-1.5 leading-relaxed text-slate-700 dark:text-slate-300">
                   “{verification.evidence.excerpt}”
                 </p>

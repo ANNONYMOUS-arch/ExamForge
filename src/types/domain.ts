@@ -118,19 +118,39 @@ export type VerificationStatus =
 export type CorrectionResolutionState = 'pending' | 'accepted' | 'rejected';
 
 export interface ObjVerificationChecks {
-  answerSupportedBySource: boolean;
-  explanationAgreesWithAnswer: boolean;
-  singleDefensibleAnswer: boolean;
-  multiplePotentiallyCorrect: boolean;
-  introducesUnsupportedInfo: boolean;
+  answerSupportedBySource: boolean | null;
+  explanationAgreesWithAnswer: boolean | null;
+  singleDefensibleAnswer: boolean | null;
+  multiplePotentiallyCorrect: boolean | null;
+  introducesUnsupportedInfo: boolean | null;
 }
 
 export interface TheoryVerificationChecks {
-  modelAnswerSupported: boolean;
-  markingPointsCorrespond: boolean;
-  coversImportantSourceInfo: boolean;
-  markingAllocationConsistent: boolean;
-  containsUnsupportedStatements: boolean;
+  modelAnswerSupported: boolean | null;
+  markingPointsCorrespond: boolean | null;
+  coversImportantSourceInfo: boolean | null;
+  markingAllocationConsistent: boolean | null;
+  containsUnsupportedStatements: boolean | null;
+}
+
+export interface SubsectionEvidenceEntry {
+  label: string;
+  pageNumbers: number[];
+  excerpt: string;
+  verifiedAgainstPages: boolean;
+}
+
+export interface SubsectionVerificationResult {
+  label: string;
+  modelAnswerSupported: boolean | null;
+  markingPointsCorrespond: boolean | null;
+  coversImportantSourceInfo: boolean | null;
+  markingAllocationConsistent: boolean | null;
+  containsUnsupportedStatements: boolean | null;
+  evidencePageNumbers: number[];
+  evidenceExcerpt: string;
+  verifiedAgainstPages: boolean;
+  warning?: string;
 }
 
 export interface VerificationEvidence {
@@ -138,6 +158,7 @@ export interface VerificationEvidence {
   pageNumbers: number[];
   excerpt: string;
   verifiedAgainstPages: boolean;
+  subsectionEvidence?: SubsectionEvidenceEntry[];
 }
 
 export interface ProposedObjCorrection {
@@ -184,6 +205,9 @@ export interface QuestionVerificationRecord {
   evidence: VerificationEvidence;
   objChecks?: ObjVerificationChecks;
   theoryChecks?: TheoryVerificationChecks;
+  diagnosticsComplete?: boolean;
+  missingDiagnosticFields?: string[];
+  subsectionResults?: SubsectionVerificationResult[];
   proposedObjCorrection?: ProposedObjCorrection;
   proposedTheoryCorrection?: ProposedTheoryCorrection;
   correctionState?: CorrectionResolutionState;
