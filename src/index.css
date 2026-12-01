@@ -1,3 +1,97 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 @import "./styles/tokens.css";
+
+@page {
+  margin: 15mm 14mm;
+}
+
+.summary-print-prose h1,
+.summary-print-prose h2,
+.summary-print-prose h3,
+.summary-print-prose p,
+.summary-print-prose li,
+.summary-print-prose dt,
+.summary-print-prose dd {
+  overflow-wrap: anywhere;
+}
+
+@media print {
+  aside,
+  .app-shell-header,
+  .print\:hidden {
+    display: none !important;
+  }
+
+  main {
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  html,
+  body,
+  .summary-print-root {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    color-scheme: light;
+    width: 100% !important;
+    max-width: 100% !important;
+  }
+
+  .summary-print-grid {
+    display: block !important;
+    width: 100% !important;
+  }
+
+  .summary-print-article {
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    border: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+
+  .summary-print-prose {
+    max-width: 100% !important;
+  }
+
+  .summary-print-article * {
+    background-color: transparent !important;
+    border-color: #cbd5e1 !important;
+    color: #0f172a !important;
+    box-shadow: none !important;
+  }
+
+  .summary-print-root article header {
+    display: block !important;
+    border-color: #cbd5e1 !important;
+  }
+
+  .summary-print-root h1,
+  .summary-print-root h2,
+  .summary-print-root h3 {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .summary-print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .summary-print-article .summary-print-formula {
+    background-color: #f8fafc !important;
+    color: #1e3a8a !important;
+    border: 1px solid #cbd5e1 !important;
+    white-space: pre-wrap !important;
+    overflow-wrap: anywhere !important;
+    word-break: break-word !important;
+    overflow: visible !important;
+  }
+}

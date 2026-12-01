@@ -90,8 +90,8 @@ export const QuestionLibraryPage: React.FC<QuestionLibraryPageProps> = ({
   return (
     <div className="space-y-6">
       <DemoNoticeBanner
-        title="Question Library & Session Persistence"
-        description="Generated OBJ and Theory sets are stored for your active browser session until Firestore persistence connects, while sample demonstration sets remain labelled."
+        title="Question Library · Session-Only Persistence"
+        description="Generated OBJ and Theory sets stay available in your active browser session only (cleared on reload) until cloud sync activates in a future update, while sample demonstration sets remain labelled."
       />
 
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -106,18 +106,18 @@ export const QuestionLibraryPage: React.FC<QuestionLibraryPageProps> = ({
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search question set or source PDF..."
             aria-label="Search question library"
-            className="min-h-10 w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:focus:border-blue-400"
+            className="min-h-11 sm:min-h-10 w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-2 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:focus:border-blue-400"
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <p className="font-mono text-xs text-slate-600 tabular-nums dark:text-slate-400">
+        <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
+          <p className="w-full sm:w-auto font-mono text-xs text-slate-600 tabular-nums dark:text-slate-400">
             Sets: {questionSets.length} / {limits.maxSavedQuestionSets} limit
           </p>
           <button
             type="button"
             onClick={onOpenGenerateModal}
-            className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+            className="inline-flex min-h-11 sm:min-h-10 flex-1 sm:flex-initial items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
           >
             <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Generate OBJ</span>
@@ -125,7 +125,7 @@ export const QuestionLibraryPage: React.FC<QuestionLibraryPageProps> = ({
           <button
             type="button"
             onClick={onOpenGenerateTheoryModal}
-            className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap"
+            className="inline-flex min-h-11 sm:min-h-10 flex-1 sm:flex-initial items-center justify-center gap-2 rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap"
           >
             <FileText className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Generate Theory</span>
@@ -245,10 +245,10 @@ export const QuestionLibraryPage: React.FC<QuestionLibraryPageProps> = ({
             {filteredSets.map((set) => (
               <li key={set.id} className="space-y-3 p-4">
                 <div>
-                  <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                  <p className="text-sm font-medium text-slate-900 break-words dark:text-slate-100">
                     {set.name}
                   </p>
-                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  <p className="mt-0.5 text-xs text-slate-500 break-words dark:text-slate-400">
                     Source: {set.sourceDocumentName}
                   </p>
                   <p className="mt-1 font-mono text-xs text-slate-600 tabular-nums dark:text-slate-300">
@@ -261,7 +261,7 @@ export const QuestionLibraryPage: React.FC<QuestionLibraryPageProps> = ({
                     type="button"
                     onClick={() => onOpenQuestionSet(set)}
                     aria-label={`Open ${set.name}`}
-                    className="inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-lg bg-blue-700 px-3 py-2 text-xs font-medium text-white dark:bg-blue-600"
+                    className="inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-lg bg-blue-700 px-3 py-2 text-xs font-medium text-white dark:bg-blue-600"
                   >
                     <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Open Set</span>
@@ -270,7 +270,7 @@ export const QuestionLibraryPage: React.FC<QuestionLibraryPageProps> = ({
                     type="button"
                     onClick={() => onDeleteQuestionSet(set.id)}
                     aria-label={`Delete ${set.name}`}
-                    className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-red-700 dark:border-slate-700 dark:text-red-400"
+                    className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-3.5 py-2 text-xs font-medium text-red-700 dark:border-slate-700 dark:text-red-400"
                   >
                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Delete</span>

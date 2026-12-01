@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Upload } from 'lucide-react';
 import {
   DEFAULT_FREE_USAGE_LIMITS,
@@ -9,6 +9,7 @@ import {
   DEMO_QUESTION_SETS,
   DEMO_RECENT_ACTIVITY,
   DEMO_STUDENT_PROFILE,
+  DEMO_SUMMARIES,
 } from './data/demoData';
 import { useRouter } from './hooks/useRouter';
 import { useTheme } from './hooks/useTheme';
@@ -21,12 +22,18 @@ import { LoginPage } from './pages/LoginPage';
 import { QuestionLibraryPage } from './pages/QuestionLibraryPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { SettingsPage } from './pages/SettingsPage';
-import { fetchActiveUsageLimits, fetchBackendHealth } from './services/api/examApi';
+import { SummariesPage } from './pages/SummariesPage';
+import {
+  fetchActiveUsageLimits,
+  fetchBackendHealth,
+  fetchServerUsage,
+} from './services/api/examApi';
 import { DocumentPreviewModal } from './components/documents/DocumentPreviewModal';
 import { UploadPdfModal } from './components/documents/UploadPdfModal';
 import { GenerateObjModal } from './components/exams/GenerateObjModal';
 import { GenerateTheoryModal } from './components/exams/GenerateTheoryModal';
 import { QuestionSetModal } from './components/library/QuestionSetModal';
+import { GenerateSummaryModal } from './components/summaries/GenerateSummaryModal';
 import type {
   ActivityEntry,
   BackendHealthStatus,
@@ -35,17 +42,21 @@ import type {
   FreeUsageLimits,
   GlobalSpendingPolicy,
   QuestionSet,
+  ServerUsageStatusResponse,
+  SummaryGenerationResponse,
+  SummaryRecord,
   TheoryGenerationResponse,
   UserProfile,
 } from './types/domain';
 
 export default function App() {
-  const { route, navigate } = useRouter();
+  const { route, summaryId: activeSummaryId, navigate, navigateToSummary } = useRouter();
   const { theme, setTheme, toggleTheme } = useTheme();
 
   const [profile, setProfile] = useState<UserProfile>(DEMO_STUDENT_PROFILE);
   const [documents, setDocuments] = useState<DocumentRecord[]>(DEMO_DOCUMENTS);
   const [questionSets, setQuestionSets] = useState<QuestionSet[]>(DEMO_QUESTION_SETS);
+  const [summaries, setSummaries] = useState<SummaryRecord[]>(DEMO_SUMMARIES);
   const [recentActivity, setRecentActivity] = useState<ActivityEntry[]>(DEMO_RECENT_ACTIVITY);
 
   const [limits, setLimits] = useState<FreeUsageLimits>(DEFAULT_FREE_USAGE_LIMITS);
@@ -53,25 +64,47 @@ export default function App() {
     DEFAULT_GLOBAL_SPENDING_POLICY,
   );
   const [backendHealth, setBackendHealth] = useState<BackendHealthStatus | null>(null);
+  const [serverUsage, setServerUsage] = useState<ServerUsageStatusResponse | null>(null);
 
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [generateModalOpen, setGenerateModalOpen] = useState(false);
   const [generateTargetDocId, setGenerateTargetDocId] = useState<string | null>(null);
   const [generateTheoryModalOpen, setGenerateTheoryModalOpen] = useState(false);
   const [generateTheoryTargetDocId, setGenerateTheoryTargetDocId] = useState<string | null>(null);
+  const [generateSummaryModalOpen, setGenerateSummaryModalOpen] = useState(false);
+  const [generateSummaryTargetDocId, setGenerateSummaryTargetDocId] = useState<string | null>(null);
   const [selectedDocument, setSelectedDocument] = useState<DocumentRecord | null>(null);
   const [selectedQuestionSet, setSelectedQuestionSet] = useState<QuestionSet | null>(null);
+
+  const refreshServerUsage = useCallback(() => {
+    void fetchServerUsage().then((usageStatus) => {
+      if (usageStatus) {
+        setServerUsage(usageStatus);
+        setLimits(usageStatus.limits);
+        setSpendingPolicy(usageStatus.spendingPolicy);
+      }
+    });
+  }, []);
 
   useEffect(() => {
     let active = true;
     void fetchBackendHealth().then((health) => {
       if (active && health) setBackendHealth(health);
     });
-    void fetchActiveUsageLimits().then((data) => {
-      if (active) {
-        setLimits(data.limits);
-        setSpendingPolicy(data.spendingPolicy);
+    void fetchServerUsage().then((usageStatus) => {
+      if (!active) return;
+      if (usageStatus) {
+        setServerUsage(usageStatus);
+        setLimits(usageStatus.limits);
+        setSpendingPolicy(usageStatus.spendingPolicy);
+        return;
       }
+      void fetchActiveUsageLimits().then((data) => {
+        if (active) {
+          setLimits(data.limits);
+          setSpendingPolicy(data.spendingPolicy);
+        }
+      });
     });
     return () => {
       active = false;
@@ -98,6 +131,11 @@ export default function App() {
   const handleOpenGenerateTheoryModal = (docId?: string) => {
     setGenerateTheoryTargetDocId(docId ?? null);
     setGenerateTheoryModalOpen(true);
+  };
+
+  const handleOpenGenerateSummaryModal = (docId?: string) => {
+    setGenerateSummaryTargetDocId(docId ?? null);
+    setGenerateSummaryModalOpen(true);
   };
 
   const handleAddDocument = (doc: DocumentRecord) => {
@@ -131,6 +169,7 @@ export default function App() {
       },
       ...prev,
     ]);
+    refreshServerUsage();
   };
 
   const handleTheoryGenerated = (result: TheoryGenerationResponse) => {
@@ -146,6 +185,7 @@ export default function App() {
       },
       ...prev,
     ]);
+    refreshServerUsage();
   };
 
   const handleDeleteDocument = (id: string) => {
@@ -159,6 +199,29 @@ export default function App() {
     setQuestionSets((prev) => prev.filter((set) => set.id !== id));
     if (selectedQuestionSet?.id === id) {
       setSelectedQuestionSet(null);
+    }
+  };
+
+  const handleSummaryGenerated = (result: SummaryGenerationResponse) => {
+    setSummaries((prev) => [result.summary, ...prev]);
+    setRecentActivity((prev) => [
+      {
+        id: `act-${Date.now()}`,
+        action: `Generated ${result.summary.format.replace(/_/g, ' ')} summary (${result.metadata.sectionsProcessed} section${result.metadata.sectionsProcessed === 1 ? '' : 's'})`,
+        target: result.summary.title,
+        courseCode: result.summary.courseCode,
+        timestamp: result.summary.createdAt.slice(0, 10),
+        kind: 'summary',
+      },
+      ...prev,
+    ]);
+    refreshServerUsage();
+  };
+
+  const handleDeleteSummary = (id: string) => {
+    setSummaries((prev) => prev.filter((s) => s.id !== id));
+    if (activeSummaryId === id) {
+      navigateToSummary(null);
     }
   };
 
@@ -224,20 +287,24 @@ export default function App() {
   }
 
   const pageMeta: Record<
-    '/dashboard' | '/documents' | '/library' | '/settings',
+    '/dashboard' | '/documents' | '/library' | '/summaries' | '/settings',
     { title: string; subtitle: string }
   > = {
     '/dashboard': {
       title: 'Student Dashboard',
-      subtitle: `${profile.universityName} · Phase 5 Workspace`,
+      subtitle: `${profile.universityName} · ExamForge Workspace`,
     },
     '/documents': {
       title: 'PDF Documents',
-      subtitle: 'Upload course materials, inspect extracted pages, and generate OBJ or Theory sets',
+      subtitle: 'Upload course materials, inspect extracted pages, and generate OBJ, Theory, or Smart Summaries',
     },
     '/library': {
       title: 'Question Library',
       subtitle: 'Session-generated OBJ & Theory sets, source verification, and demonstration sets',
+    },
+    '/summaries': {
+      title: 'Smart PDF Summaries',
+      subtitle: 'Structured study summaries, source references, reading workspace, and PDF export',
     },
     '/settings': {
       title: 'Settings',
@@ -246,7 +313,10 @@ export default function App() {
   };
 
   const workspaceRoute =
-    route === '/documents' || route === '/library' || route === '/settings'
+    route === '/documents' ||
+    route === '/library' ||
+    route === '/summaries' ||
+    route === '/settings'
       ? route
       : '/dashboard';
 
@@ -284,6 +354,7 @@ export default function App() {
             onOpenUploadModal={() => setUploadModalOpen(true)}
             onOpenGenerateModal={handleOpenGenerateModal}
             onOpenGenerateTheoryModal={handleOpenGenerateTheoryModal}
+            onOpenGenerateSummaryModal={handleOpenGenerateSummaryModal}
             onOpenQuestionSet={(set) => setSelectedQuestionSet(set)}
           />
         )}
@@ -295,6 +366,7 @@ export default function App() {
             onPreviewDocument={(doc) => setSelectedDocument(doc)}
             onGenerateObj={(doc) => handleOpenGenerateModal(doc.id)}
             onGenerateTheory={(doc) => handleOpenGenerateTheoryModal(doc.id)}
+            onSummarizeDocument={(doc) => handleOpenGenerateSummaryModal(doc.id)}
             onDeleteDocument={handleDeleteDocument}
             onRestoreDemoDocuments={() =>
               setDocuments((prev) => [
@@ -318,6 +390,20 @@ export default function App() {
           />
         )}
 
+        {workspaceRoute === '/summaries' && (
+          <SummariesPage
+            summaries={summaries}
+            documents={studentDocuments}
+            activeSummaryId={activeSummaryId}
+            limits={limits}
+            serverUsage={serverUsage}
+            onSelectSummary={(id) => navigateToSummary(id)}
+            onOpenGenerateSummaryModal={handleOpenGenerateSummaryModal}
+            onDeleteSummary={handleDeleteSummary}
+            onRestoreDemoSummaries={() => setSummaries(DEMO_SUMMARIES)}
+          />
+        )}
+
         {workspaceRoute === '/settings' && (
           <SettingsPage
             profile={profile}
@@ -327,6 +413,7 @@ export default function App() {
             limits={limits}
             spendingPolicy={spendingPolicy}
             backendHealth={backendHealth}
+            serverUsage={serverUsage}
           />
         )}
       </AppShell>
@@ -347,6 +434,8 @@ export default function App() {
         documents={studentDocuments}
         profile={profile}
         limits={limits}
+        serverUsage={serverUsage}
+        onUsageRefresh={refreshServerUsage}
         onClose={() => setGenerateModalOpen(false)}
         onRequestUpload={() => setUploadModalOpen(true)}
         onGenerated={handleExamGenerated}
@@ -359,10 +448,28 @@ export default function App() {
         documents={studentDocuments}
         profile={profile}
         limits={limits}
+        serverUsage={serverUsage}
+        onUsageRefresh={refreshServerUsage}
         onClose={() => setGenerateTheoryModalOpen(false)}
         onRequestUpload={() => setUploadModalOpen(true)}
         onGenerated={handleTheoryGenerated}
         onLaunchExam={(set) => setSelectedQuestionSet(set)}
+      />
+
+      <GenerateSummaryModal
+        isOpen={generateSummaryModalOpen}
+        initialDocumentId={generateSummaryTargetDocId}
+        documents={studentDocuments}
+        profile={profile}
+        limits={limits}
+        serverUsage={serverUsage}
+        onUsageRefresh={refreshServerUsage}
+        onClose={() => setGenerateSummaryModalOpen(false)}
+        onRequestUpload={() => setUploadModalOpen(true)}
+        onGenerated={handleSummaryGenerated}
+        onOpenSummary={(created) => {
+          navigateToSummary(created.id);
+        }}
       />
 
       <DocumentPreviewModal
@@ -376,12 +483,19 @@ export default function App() {
           setSelectedDocument(null);
           handleOpenGenerateTheoryModal(doc.id);
         }}
+        onSummarizeDocument={(doc) => {
+          setSelectedDocument(null);
+          handleOpenGenerateSummaryModal(doc.id);
+        }}
       />
 
       <QuestionSetModal
         questionSet={selectedQuestionSet}
         sourceDocument={linkedSourceDocument}
         userId={profile.id}
+        limits={limits}
+        serverUsage={serverUsage}
+        onUsageRefresh={refreshServerUsage}
         onUpdateQuestionSet={handleUpdateQuestionSet}
         onVerificationLogged={handleLogVerificationActivity}
         onClose={() => setSelectedQuestionSet(null)}

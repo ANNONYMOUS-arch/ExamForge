@@ -14,6 +14,7 @@ import {
   GeminiServiceError,
   generateObjQuestionsWithGemini,
   getConfiguredGeminiModel,
+  resolveServerGeminiModel,
 } from './geminiService';
 import { SlidingWindowRateLimiter } from './rateLimiter';
 
@@ -89,6 +90,29 @@ test('getConfiguredGeminiModel defaults to gemini-4-hydrogen and honors EXAMFORG
 
     process.env.EXAMFORGE_GEMINI_MODEL = 'gemini-4-hydrogen-custom';
     assert.equal(getConfiguredGeminiModel(), 'gemini-4-hydrogen-custom');
+  } finally {
+    if (prev === undefined) delete process.env.EXAMFORGE_GEMINI_MODEL;
+    else process.env.EXAMFORGE_GEMINI_MODEL = prev;
+  }
+});
+
+test('resolveServerGeminiModel uses configured default when omitted, allows explicit free-tier models, and rejects unlisted models without silent switching', () => {
+  const prev = process.env.EXAMFORGE_GEMINI_MODEL;
+  try {
+    process.env.EXAMFORGE_GEMINI_MODEL = 'gemini-3.8-flash';
+    assert.equal(resolveServerGeminiModel(undefined), 'gemini-3.8-flash');
+    assert.equal(resolveServerGeminiModel('   '), 'gemini-3.8-flash');
+    assert.equal(resolveServerGeminiModel('gemini-4-hydrogen'), 'gemini-4-hydrogen');
+    assert.equal(resolveServerGeminiModel('gemini-3.1-flash-lite'), 'gemini-3.1-flash-lite');
+
+    assert.throws(
+      () => resolveServerGeminiModel('gemini-4-neon'),
+      (err: unknown) => err instanceof GeminiServiceError && err.code === 'VALIDATION_ERROR' && err.httpStatus === 400,
+    );
+    assert.throws(
+      () => resolveServerGeminiModel(12345),
+      (err: unknown) => err instanceof GeminiServiceError && err.code === 'VALIDATION_ERROR' && err.httpStatus === 400,
+    );
   } finally {
     if (prev === undefined) delete process.env.EXAMFORGE_GEMINI_MODEL;
     else process.env.EXAMFORGE_GEMINI_MODEL = prev;
@@ -386,6 +410,23 @@ test('generateObjQuestionsWithGemini handles upstream API failures and timeouts 
       }),
     (err: unknown) => err instanceof GeminiServiceError && err.code === 'TIMEOUT',
   );
+
+  await assert.rejects(
+    () =>
+      generateObjQuestionsWithGemini(makeBasePayload(), {
+        usageLedger: ledger,
+        maxRetries: 0,
+        invoker: async () => {
+          const err = new Error('models/gemini-missing is not found for API version v1beta') as Error & {
+            status?: number;
+          };
+          err.status = 404;
+          throw err;
+        },
+      }),
+    (err: unknown) =>
+      err instanceof GeminiServiceError && err.code === 'API_ERROR' && err.httpStatus === 404,
+  );
 });
 
 test('enforces global spending ceiling, monthly student generation limit, and sliding-window rate limits', async () => {
@@ -437,3 +478,32 @@ test('enforces global spending ceiling, monthly student generation limit, and sl
   assert.equal(limiter.check('ip:user', 2000).allowed, true);
   assert.equal(limiter.check('ip:user', 3000).allowed, false);
 });
+
+test('generateObjQuestionsWithGemini enforces overallTimeoutMs deadline and rolls back monthly quota', async () => {
+  const ledger = new SessionUsageLedger();
+  const payload = makeBasePayload();
+
+  await assert.rejects(
+    () =>
+      generateObjQuestionsWithGemini(payload, {
+        usageLedger: ledger,
+        overallTimeoutMs: 60,
+        timeoutMs: 2_000,
+        maxRetries: 0,
+        invoker: ({ signal }) =>
+          new Promise((_resolve, reject) => {
+            const onAbort = () => reject(new Error('Aborted by OBJ overall deadline'));
+            if (signal?.aborted) {
+              onAbort();
+              return;
+            }
+            signal?.addEventListener('abort', onAbort, { once: true });
+          }),
+      }),
+    (err: unknown) =>
+      err instanceof GeminiServiceError && err.code === 'TIMEOUT' && err.httpStatus === 504,
+  );
+
+  assert.equal(ledger.getUserGenerationCount(payload.userId), 0);
+});
+

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ArrowRight, BookOpen, Menu, X } from 'lucide-react';
 import type { AppRoute, FreeUsageLimits, ThemeMode } from '../types/domain';
 import { BrandMark } from '../components/ui/BrandMark';
+import { ContactDetailsList } from '../components/ui/ContactInfo';
 import { ThemeToggle } from '../components/ui/ThemeToggle';
 
 interface LandingPageProps {
@@ -79,8 +80,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       {/* Top Bar: strict 3-zone desktop contract */}
-      <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur-xs dark:border-slate-800 dark:bg-slate-900/95">
-        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-8 px-4 sm:px-6 lg:px-8">
+      <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 pt-[env(safe-area-inset-top)] backdrop-blur-xs dark:border-slate-800 dark:bg-slate-900/95">
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 sm:gap-8 px-4 sm:px-6 lg:px-8">
           <a
             href="#top"
             onClick={(e) => {
@@ -94,7 +95,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
           <nav
             aria-label="Primary navigation"
-            className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600 dark:text-slate-300"
+            className="hidden md:flex items-center gap-4 lg:gap-7 text-sm font-medium text-slate-600 dark:text-slate-300"
           >
             <a
               href="#how-it-works"
@@ -113,6 +114,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               className="transition-colors hover:text-slate-900 hover:underline underline-offset-4 dark:hover:text-white whitespace-nowrap shrink-0"
             >
               Student Limits
+            </a>
+            <a
+              href="#contact"
+              className="transition-colors hover:text-slate-900 hover:underline underline-offset-4 dark:hover:text-white whitespace-nowrap shrink-0"
+            >
+              Contact
             </a>
             <button
               type="button"
@@ -138,7 +145,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             onClick={() => setMobileMenuOpen((prev) => !prev)}
             aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'}
             aria-expanded={mobileMenuOpen}
-            className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 text-slate-700 md:hidden dark:border-slate-700 dark:text-slate-200"
+            className="inline-flex h-11 w-11 items-center justify-center rounded-lg border border-slate-200 text-slate-700 md:hidden dark:border-slate-700 dark:text-slate-200 shrink-0"
           >
             {mobileMenuOpen ? (
               <X className="h-5 w-5" aria-hidden="true" />
@@ -149,27 +156,34 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </div>
 
         {mobileMenuOpen && (
-          <div className="border-t border-slate-200 bg-white px-4 py-4 space-y-2 md:hidden dark:border-slate-800 dark:bg-slate-900">
+          <div className="border-t border-slate-200 bg-white px-4 py-4 space-y-1.5 md:hidden dark:border-slate-800 dark:bg-slate-900">
             <a
               href="#how-it-works"
               onClick={() => setMobileMenuOpen(false)}
-              className="block rounded-lg px-3 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+              className="flex min-h-11 items-center rounded-lg px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
             >
               How It Works
             </a>
             <a
               href="#features"
               onClick={() => setMobileMenuOpen(false)}
-              className="block rounded-lg px-3 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+              className="flex min-h-11 items-center rounded-lg px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
             >
               Features
             </a>
             <a
               href="#student-limits"
               onClick={() => setMobileMenuOpen(false)}
-              className="block rounded-lg px-3 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+              className="flex min-h-11 items-center rounded-lg px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
             >
               Student Limits
+            </a>
+            <a
+              href="#contact"
+              onClick={() => setMobileMenuOpen(false)}
+              className="flex min-h-11 items-center rounded-lg px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              Contact
             </a>
             <div className="grid grid-cols-2 gap-3 pt-2">
               <button
@@ -199,24 +213,24 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
       <main id="top">
         {/* Hero Section */}
-        <section className="mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-16 lg:px-8 lg:py-20">
-          <div className="grid grid-cols-1 gap-10 lg:grid-cols-12 lg:items-stretch">
+        <section className="mx-auto max-w-6xl px-4 py-10 sm:px-6 sm:py-16 lg:px-8 lg:py-20">
+          <div className="grid grid-cols-1 gap-8 sm:gap-10 lg:grid-cols-12 lg:items-stretch">
             <div className="flex flex-col justify-center lg:col-span-6">
               <p className="text-sm font-medium text-blue-700 dark:text-blue-400">
                 University Examination Preparation Platform
               </p>
-              <h1 className="mt-3 font-display text-[clamp(2.25rem,4vw,3.35rem)] font-bold leading-[1.1] tracking-tight text-slate-900 text-balance dark:text-slate-50">
+              <h1 className="mt-3 font-display text-[clamp(1.75rem,5vw,3.35rem)] font-bold leading-[1.12] tracking-tight text-slate-900 text-balance dark:text-slate-50">
                 Turn Your Lecture Notes Into Examination Questions.
               </h1>
-              <p className="mt-5 max-w-xl text-base leading-relaxed text-slate-600 sm:text-lg dark:text-slate-300">
+              <p className="mt-4 sm:mt-5 max-w-xl text-base leading-relaxed text-slate-600 sm:text-lg dark:text-slate-300">
                 Upload your course materials and generate objective questions, theory questions, answers and explanations in minutes.
               </p>
 
-              <div className="mt-8 flex flex-wrap items-center gap-3.5">
+              <div className="mt-6 sm:mt-8 flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-3 sm:gap-3.5">
                 <button
                   type="button"
                   onClick={() => onNavigate('/register')}
-                  className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-blue-700 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
+                  className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center gap-2 rounded-lg bg-blue-700 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
                 >
                   <span>Create Free Account</span>
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
@@ -224,9 +238,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigate('/dashboard')}
-                  className="inline-flex min-h-11 items-center justify-center rounded-lg border border-slate-300 bg-white px-5 py-2.5 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                  className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center rounded-lg border border-slate-300 bg-white px-5 py-2.5 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
                 >
-                  Explore Demo Workspace
+                  Open Beta Workspace
                 </button>
               </div>
               <p className="mt-4 text-sm text-slate-600 dark:text-slate-400">
@@ -234,7 +248,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigate('/login')}
-                  className="font-medium text-blue-700 hover:underline underline-offset-4 dark:text-blue-400"
+                  className="inline-flex min-h-10 items-center font-medium text-blue-700 hover:underline underline-offset-4 dark:text-blue-400"
                 >
                   Student Login
                 </button>
@@ -387,18 +401,18 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 <p className="mt-3 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
                   ExamForge starts free for university students with clear generation boundaries configurable by institutional administrators.
                 </p>
-                <div className="mt-6 flex flex-wrap gap-3">
+                <div className="mt-6 flex flex-col sm:flex-row sm:flex-wrap gap-3">
                   <button
                     type="button"
                     onClick={() => onNavigate('/dashboard')}
-                    className="inline-flex min-h-10 items-center justify-center rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap"
+                    className="inline-flex min-h-11 sm:min-h-10 w-full sm:w-auto items-center justify-center rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap"
                   >
-                    Open Demo Dashboard
+                    Open Beta Workspace
                   </button>
                   <button
                     type="button"
                     onClick={() => onNavigate('/register')}
-                    className="inline-flex min-h-10 items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                    className="inline-flex min-h-11 sm:min-h-10 w-full sm:w-auto items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
                   >
                     Register Student Account
                   </button>
@@ -407,51 +421,51 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
               <div className="lg:col-span-7">
                 <div className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-                  <table className="w-full text-left text-sm">
+                  <table className="w-full text-left text-xs sm:text-sm">
                     <thead className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
                       <tr>
-                        <th className="px-5 py-3">Allowance Parameter</th>
-                        <th className="px-5 py-3 text-right">Free Student Limit</th>
+                        <th className="px-3.5 py-3 sm:px-5">Allowance Parameter</th>
+                        <th className="px-3.5 py-3 sm:px-5 text-right">Free Student Limit</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                       <tr>
-                        <td className="px-5 py-3.5 text-slate-700 dark:text-slate-200">
+                        <td className="px-3.5 py-3 sm:px-5 sm:py-3.5 text-slate-700 dark:text-slate-200">
                           Monthly PDF document uploads
                         </td>
-                        <td className="px-5 py-3.5 text-right font-mono font-medium text-slate-900 tabular-nums dark:text-slate-50">
+                        <td className="px-3.5 py-3 sm:px-5 sm:py-3.5 text-right font-mono font-medium text-slate-900 tabular-nums dark:text-slate-50">
                           {limits.maxMonthlyPdfUploads} PDFs / month
                         </td>
                       </tr>
                       <tr>
-                        <td className="px-5 py-3.5 text-slate-700 dark:text-slate-200">
+                        <td className="px-3.5 py-3 sm:px-5 sm:py-3.5 text-slate-700 dark:text-slate-200">
                           Objective questions per generation
                         </td>
-                        <td className="px-5 py-3.5 text-right font-mono font-medium text-slate-900 tabular-nums dark:text-slate-50">
+                        <td className="px-3.5 py-3 sm:px-5 sm:py-3.5 text-right font-mono font-medium text-slate-900 tabular-nums dark:text-slate-50">
                           Up to {limits.maxObjQuestionsPerGeneration} OBJ
                         </td>
                       </tr>
                       <tr>
-                        <td className="px-5 py-3.5 text-slate-700 dark:text-slate-200">
+                        <td className="px-3.5 py-3 sm:px-5 sm:py-3.5 text-slate-700 dark:text-slate-200">
                           Theory questions per generation
                         </td>
-                        <td className="px-5 py-3.5 text-right font-mono font-medium text-slate-900 tabular-nums dark:text-slate-50">
+                        <td className="px-3.5 py-3 sm:px-5 sm:py-3.5 text-right font-mono font-medium text-slate-900 tabular-nums dark:text-slate-50">
                           Up to {limits.maxTheoryQuestionsPerGeneration} Theory
                         </td>
                       </tr>
                       <tr>
-                        <td className="px-5 py-3.5 text-slate-700 dark:text-slate-200">
-                          Saved question sets in library
+                        <td className="px-3.5 py-3 sm:px-5 sm:py-3.5 text-slate-700 dark:text-slate-200">
+                          Question sets in session library
                         </td>
-                        <td className="px-5 py-3.5 text-right font-mono font-medium text-slate-900 tabular-nums dark:text-slate-50">
+                        <td className="px-3.5 py-3 sm:px-5 sm:py-3.5 text-right font-mono font-medium text-slate-900 tabular-nums dark:text-slate-50">
                           {limits.maxSavedQuestionSets} sets max
                         </td>
                       </tr>
                       <tr>
-                        <td className="px-5 py-3.5 text-slate-700 dark:text-slate-200">
+                        <td className="px-3.5 py-3 sm:px-5 sm:py-3.5 text-slate-700 dark:text-slate-200">
                           Answers, explanations, practice mode & PDF export
                         </td>
-                        <td className="px-5 py-3.5 text-right font-medium text-emerald-700 dark:text-emerald-400">
+                        <td className="px-3.5 py-3 sm:px-5 sm:py-3.5 text-right font-medium text-emerald-700 dark:text-emerald-400">
                           Included
                         </td>
                       </tr>
@@ -462,48 +476,86 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </div>
           </div>
         </section>
+        {/* Contact Section */}
+        <section
+          id="contact"
+          aria-labelledby="landing-contact-heading"
+          className="border-t border-slate-200 bg-slate-50 py-14 dark:border-slate-800 dark:bg-slate-950"
+        >
+          <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
+            <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-center">
+              <div className="lg:col-span-5">
+                <p className="text-sm font-medium text-blue-700 dark:text-blue-400">
+                  Contact &amp; Support
+                </p>
+                <h2
+                  id="landing-contact-heading"
+                  className="mt-2 font-display text-2xl font-bold tracking-tight text-slate-900 text-balance dark:text-slate-50"
+                >
+                  Reach ExamForge support directly.
+                </h2>
+                <p className="mt-2.5 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+                  For student support, institutional inquiries, or platform assistance, contact our team via phone or email.
+                </p>
+              </div>
+
+              <div className="border-t border-slate-200 lg:col-span-7 lg:border-t-0 lg:border-l lg:pl-10 dark:border-slate-800">
+                <ContactDetailsList variant="directory" />
+              </div>
+            </div>
+          </div>
+        </section>
       </main>
 
       {/* Quiet Footer */}
-      <footer className="border-t border-slate-200 bg-slate-50 py-10 dark:border-slate-800 dark:bg-slate-950">
-        <div className="mx-auto flex max-w-6xl flex-col gap-6 px-4 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
-          <div>
-            <BrandMark />
-            <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-              University Examination Preparation Platform · Phase 1 Foundation
-            </p>
+      <footer className="border-t border-slate-200 bg-white py-10 pb-[max(2.5rem,env(safe-area-inset-bottom))] dark:border-slate-800 dark:bg-slate-900">
+        <div className="mx-auto flex max-w-6xl flex-col gap-6 px-4 sm:px-6 lg:px-8">
+          <div className="flex flex-col gap-6 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <BrandMark />
+              <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                University Examination Preparation Platform
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-slate-600 dark:text-slate-300">
+              <button
+                type="button"
+                onClick={() => onNavigate('/login')}
+                className="inline-flex min-h-10 items-center hover:text-slate-900 hover:underline underline-offset-4 dark:hover:text-white"
+              >
+                Login
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('/register')}
+                className="inline-flex min-h-10 items-center hover:text-slate-900 hover:underline underline-offset-4 dark:hover:text-white"
+              >
+                Register
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('/forgot-password')}
+                className="inline-flex min-h-10 items-center hover:text-slate-900 hover:underline underline-offset-4 dark:hover:text-white"
+              >
+                Password Recovery
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('/dashboard')}
+                className="inline-flex min-h-10 items-center hover:text-slate-900 hover:underline underline-offset-4 dark:hover:text-white"
+              >
+                Beta Workspace
+              </button>
+              <ThemeToggle theme={theme} onToggle={onToggleTheme} showLabel />
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-5 text-sm text-slate-600 dark:text-slate-300">
-            <button
-              type="button"
-              onClick={() => onNavigate('/login')}
-              className="hover:text-slate-900 hover:underline underline-offset-4 dark:hover:text-white"
-            >
-              Login
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('/register')}
-              className="hover:text-slate-900 hover:underline underline-offset-4 dark:hover:text-white"
-            >
-              Register
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('/forgot-password')}
-              className="hover:text-slate-900 hover:underline underline-offset-4 dark:hover:text-white"
-            >
-              Password Recovery
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('/dashboard')}
-              className="hover:text-slate-900 hover:underline underline-offset-4 dark:hover:text-white"
-            >
-              Demo Workspace
-            </button>
-            <ThemeToggle theme={theme} onToggle={onToggleTheme} showLabel />
+          <div className="flex flex-col gap-2 border-t border-slate-200 pt-5 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Direct Support Contact
+            </span>
+            <ContactDetailsList variant="footer" />
           </div>
         </div>
       </footer>

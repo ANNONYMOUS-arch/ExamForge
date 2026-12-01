@@ -4,6 +4,9 @@ export interface ServerUsageLimits {
   maxMonthlyPdfUploads: number;
   maxMonthlyGenerations: number;
   maxMonthlyVerifications: number;
+  maxMonthlySummaries: number;
+  maxSummarySections: number;
+  maxSummaryOutputTokens: number;
   maxUploadFileSizeBytes: number;
   maxObjQuestionsPerGeneration: number;
   maxTheoryQuestionsPerGeneration: number;
@@ -21,32 +24,164 @@ export interface ServerSpendingPolicy {
   perUserGenerationsPerDay: number;
 }
 
-export function getActiveUsageLimits(): ServerUsageLimits {
-  const configuredMaxMb = Number(process.env.EXAMFORGE_MAX_PDF_SIZE_MB);
-  const maxUploadFileSizeBytes =
-    Number.isFinite(configuredMaxMb) && configuredMaxMb > 0
-      ? Math.round(configuredMaxMb * 1024 * 1024)
-      : 15 * 1024 * 1024;
+export class UsageConfigurationError extends Error {
+  readonly code = 'INVALID_USAGE_CONFIG';
 
-  const configuredMonthlyGenerations = Number(process.env.EXAMFORGE_MAX_MONTHLY_GENERATIONS);
-  const maxMonthlyGenerations =
-    Number.isFinite(configuredMonthlyGenerations) && configuredMonthlyGenerations > 0
-      ? Math.floor(configuredMonthlyGenerations)
-      : 15;
+  constructor(
+    public readonly envKey: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'UsageConfigurationError';
+  }
+}
 
-  const configuredMonthlyVerifications = Number(
-    process.env.EXAMFORGE_MAX_MONTHLY_VERIFICATIONS,
+export interface UsageLimitsParseOptions {
+  env?: Record<string, string | undefined>;
+  requireExplicit?: boolean;
+}
+
+function parseBoundedEnvInteger(
+  env: Record<string, string | undefined>,
+  envKey: string,
+  bounds: { defaultValue: number; min: number; max: number; requireExplicit?: boolean },
+): number {
+  const raw = env[envKey];
+  if (raw === undefined || raw.trim() === '') {
+    if (bounds.requireExplicit) {
+      throw new UsageConfigurationError(
+        envKey,
+        `Missing required configuration environment variable ${envKey}.`,
+      );
+    }
+    return bounds.defaultValue;
+  }
+
+  const trimmed = raw.trim();
+  if (!/^-?\d+$/.test(trimmed)) {
+    throw new UsageConfigurationError(
+      envKey,
+      `Invalid integer configuration for ${envKey}: expected an integer between ${bounds.min} and ${bounds.max}.`,
+    );
+  }
+
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < bounds.min || parsed > bounds.max) {
+    throw new UsageConfigurationError(
+      envKey,
+      `Unreasonable configuration for ${envKey}: value must be between ${bounds.min} and ${bounds.max}.`,
+    );
+  }
+
+  return parsed;
+}
+
+function parseBoundedEnvNumber(
+  env: Record<string, string | undefined>,
+  envKey: string,
+  bounds: { defaultValue: number; min: number; max: number; requireExplicit?: boolean },
+): number {
+  const raw = env[envKey];
+  if (raw === undefined || raw.trim() === '') {
+    if (bounds.requireExplicit) {
+      throw new UsageConfigurationError(
+        envKey,
+        `Missing required configuration environment variable ${envKey}.`,
+      );
+    }
+    return bounds.defaultValue;
+  }
+
+  const parsed = Number(raw.trim());
+  if (!Number.isFinite(parsed) || parsed < bounds.min || parsed > bounds.max) {
+    throw new UsageConfigurationError(
+      envKey,
+      `Unreasonable numeric configuration for ${envKey}: value must be between ${bounds.min} and ${bounds.max}.`,
+    );
+  }
+
+  return parsed;
+}
+
+export function getActiveUsageLimits(
+  options: UsageLimitsParseOptions = {},
+): ServerUsageLimits {
+  const env = options.env ?? process.env;
+  const requireExplicit = options.requireExplicit ?? false;
+
+  const maxPdfMb = parseBoundedEnvNumber(env, 'EXAMFORGE_MAX_PDF_SIZE_MB', {
+    defaultValue: 15,
+    min: 1,
+    max: 100,
+    requireExplicit: false,
+  });
+  const maxUploadFileSizeBytes = Math.round(maxPdfMb * 1024 * 1024);
+
+  const maxMonthlyGenerations = parseBoundedEnvInteger(
+    env,
+    'EXAMFORGE_MAX_MONTHLY_GENERATIONS',
+    {
+      defaultValue: 15,
+      min: 1,
+      max: 10_000,
+      requireExplicit: false,
+    },
   );
-  const maxMonthlyVerifications =
-    Number.isFinite(configuredMonthlyVerifications) && configuredMonthlyVerifications > 0
-      ? Math.floor(configuredMonthlyVerifications)
-      : 20;
 
-  const configuredMaxTheory = Number(process.env.EXAMFORGE_MAX_THEORY_PER_GENERATION);
-  const maxTheoryQuestionsPerGeneration =
-    Number.isFinite(configuredMaxTheory) && configuredMaxTheory > 0
-      ? Math.floor(configuredMaxTheory)
-      : 10;
+  const maxMonthlyVerifications = parseBoundedEnvInteger(
+    env,
+    'EXAMFORGE_MAX_MONTHLY_VERIFICATIONS',
+    {
+      defaultValue: 100,
+      min: 1,
+      max: 10_000,
+      requireExplicit,
+    },
+  );
+
+  const maxMonthlySummaries = parseBoundedEnvInteger(
+    env,
+    'EXAMFORGE_MAX_MONTHLY_SUMMARIES',
+    {
+      defaultValue: 20,
+      min: 1,
+      max: 5_000,
+      requireExplicit,
+    },
+  );
+
+  const maxSummarySections = parseBoundedEnvInteger(
+    env,
+    'EXAMFORGE_MAX_SUMMARY_SECTIONS',
+    {
+      defaultValue: 15,
+      min: 1,
+      max: 50,
+      requireExplicit,
+    },
+  );
+
+  const maxSummaryOutputTokens = parseBoundedEnvInteger(
+    env,
+    'EXAMFORGE_MAX_SUMMARY_OUTPUT_TOKENS',
+    {
+      defaultValue: 8000,
+      min: 512,
+      max: 32_768,
+      requireExplicit,
+    },
+  );
+
+  const maxTheoryQuestionsPerGeneration = parseBoundedEnvInteger(
+    env,
+    'EXAMFORGE_MAX_THEORY_PER_GENERATION',
+    {
+      defaultValue: 10,
+      min: 1,
+      max: 25,
+      requireExplicit: false,
+    },
+  );
 
   return {
     planId: 'student-free-tier',
@@ -54,6 +189,9 @@ export function getActiveUsageLimits(): ServerUsageLimits {
     maxMonthlyPdfUploads: 5,
     maxMonthlyGenerations,
     maxMonthlyVerifications,
+    maxMonthlySummaries,
+    maxSummarySections,
+    maxSummaryOutputTokens,
     maxUploadFileSizeBytes,
     maxObjQuestionsPerGeneration: 20,
     maxTheoryQuestionsPerGeneration,
@@ -65,10 +203,25 @@ export function getActiveUsageLimits(): ServerUsageLimits {
   };
 }
 
-export function getGlobalSpendingPolicy(): ServerSpendingPolicy {
-  const parsedCeiling = Number(process.env.EXAMFORGE_GLOBAL_MONTHLY_SPEND_CAP_USD);
-  const monthlyCeilingUsd =
-    Number.isFinite(parsedCeiling) && parsedCeiling > 0 ? parsedCeiling : 50;
+export function getGlobalSpendingPolicy(
+  env: Record<string, string | undefined> = process.env,
+): ServerSpendingPolicy {
+  let monthlyCeilingUsd = 50;
+  try {
+    monthlyCeilingUsd = parseBoundedEnvNumber(
+      env,
+      'EXAMFORGE_GLOBAL_MONTHLY_SPEND_CAP_USD',
+      {
+        defaultValue: 50,
+        min: 0.01,
+        max: 100_000,
+      },
+    );
+  } catch {
+    // Host runtime may inject an unconfigured placeholder or non-numeric string;
+    // fall back safely to the $50 ceiling without weakening strict limit validation.
+    monthlyCeilingUsd = 50;
+  }
 
   return {
     monthlyCeilingUsd,

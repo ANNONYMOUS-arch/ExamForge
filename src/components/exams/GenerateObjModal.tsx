@@ -17,6 +17,7 @@ import type {
   ObjQuestionCount,
   ObjQuestionStyle,
   QuestionSet,
+  ServerUsageStatusResponse,
   UserProfile,
 } from '../../types/domain';
 import { ExamApiError, generateObjectiveExam } from '../../services/api/examApi';
@@ -29,6 +30,8 @@ interface GenerateObjModalProps {
   documents: DocumentRecord[];
   profile: UserProfile;
   limits: FreeUsageLimits;
+  serverUsage?: ServerUsageStatusResponse | null;
+  onUsageRefresh?: () => void;
   onClose: () => void;
   onRequestUpload: () => void;
   onGenerated: (result: ExamGenerationResponse) => void;
@@ -47,6 +50,8 @@ export const GenerateObjModal: React.FC<GenerateObjModalProps> = ({
   documents,
   profile,
   limits,
+  serverUsage,
+  onUsageRefresh,
   onClose,
   onRequestUpload,
   onGenerated,
@@ -71,6 +76,7 @@ export const GenerateObjModal: React.FC<GenerateObjModalProps> = ({
 
   const [stage, setStage] = useState<ModalStage>('configure');
   const [activeWorkflowStep, setActiveWorkflowStep] = useState<number>(0);
+  const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [generationResult, setGenerationResult] = useState<ExamGenerationResponse | null>(null);
 
@@ -78,6 +84,7 @@ export const GenerateObjModal: React.FC<GenerateObjModalProps> = ({
     if (!isOpen) return;
     setStage('configure');
     setActiveWorkflowStep(0);
+    setElapsedSeconds(0);
     setErrorMessage(null);
     setGenerationResult(null);
 
@@ -92,6 +99,16 @@ export const GenerateObjModal: React.FC<GenerateObjModalProps> = ({
     }
   }, [isOpen, initialDocumentId, readyDocuments]);
 
+  useEffect(() => {
+    if (stage !== 'generating') return;
+    const started = Date.now();
+    setElapsedSeconds(0);
+    const interval = setInterval(() => {
+      setElapsedSeconds(Math.floor((Date.now() - started) / 1000));
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [stage]);
+
   const selectedDocument = useMemo(
     () => readyDocuments.find((d) => d.id === selectedDocId) ?? null,
     [readyDocuments, selectedDocId],
@@ -100,10 +117,21 @@ export const GenerateObjModal: React.FC<GenerateObjModalProps> = ({
   if (!isOpen) return null;
 
   const isBusy = stage === 'generating';
+  const remainingGenerations =
+    serverUsage?.usage.generationsRemaining ?? limits.maxMonthlyGenerations;
+  const usedGenerations = serverUsage?.usage.generationsUsed ?? 0;
+  const quotaExhausted = remainingGenerations <= 0;
 
   const handleGenerate = async (event: React.FormEvent) => {
     event.preventDefault();
     if (isBusy) return;
+
+    if (quotaExhausted) {
+      setErrorMessage(
+        `Monthly AI generation limit reached (${limits.maxMonthlyGenerations} generations/month). Allowance resets at the start of next month (UTC).`,
+      );
+      return;
+    }
 
     const validation = validateExamGenerationConfig({
       documentId: selectedDocument?.id ?? '',
@@ -155,10 +183,21 @@ export const GenerateObjModal: React.FC<GenerateObjModalProps> = ({
       onGenerated(response);
     } catch (error) {
       clearTimeout(stepTimer);
-      const message =
+      onUsageRefresh?.();
+      const baseMessage =
         error instanceof ExamApiError || error instanceof Error
           ? error.message
           : 'Exam generation failed. Please retry.';
+      const isTimeout =
+        error instanceof ExamApiError && (error.code === 'TIMEOUT' || error.status === 504);
+      const isRetryable = error instanceof ExamApiError && Boolean(error.retryable);
+      const guidanceSuffix = isTimeout
+        ? ' Tip: select fewer questions (e.g., 5 OBJ) or retry shortly.'
+        : '';
+      const message =
+        isRetryable && error.status !== 429
+          ? `${baseMessage}${guidanceSuffix} This failed attempt did not consume your monthly generation allowance.`
+          : `${baseMessage}${guidanceSuffix}`;
       setErrorMessage(message);
       setStage('configure');
       setActiveWorkflowStep(0);
@@ -174,17 +213,17 @@ export const GenerateObjModal: React.FC<GenerateObjModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-2.5 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
       role="dialog"
       aria-modal="true"
       aria-labelledby="generate-obj-modal-title"
     >
-      <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+      <div className="flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
         {/* Header */}
-        <div className="flex items-start justify-between gap-4 border-b border-slate-200 px-6 py-4 dark:border-slate-800">
-          <div>
+        <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-4 py-3.5 sm:px-6 sm:py-4 dark:border-slate-800">
+          <div className="min-w-0">
             <p className="text-xs font-medium text-blue-700 dark:text-blue-400">
-              Phase 3 · Grounded Objective Generation
+              Grounded Objective Question Generation
             </p>
             <h2
               id="generate-obj-modal-title"
@@ -195,20 +234,23 @@ export const GenerateObjModal: React.FC<GenerateObjModalProps> = ({
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
               Questions are generated strictly from your extracted PDF pages with verified page references.
             </p>
+            <p className="mt-1 font-mono text-[11px] text-slate-600 tabular-nums dark:text-slate-300">
+              Monthly generation allowance: {remainingGenerations} of {limits.maxMonthlyGenerations} remaining ({usedGenerations} used{serverUsage?.monthKey ? ` · ${serverUsage.monthKey} UTC` : ''})
+            </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             disabled={isBusy}
             aria-label="Close objective generation modal"
-            className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:opacity-40 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:opacity-40 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
           >
             <X className="h-5 w-5" aria-hidden="true" />
           </button>
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto px-6 py-5">
+        <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
           {stage === 'configure' && (
             <form id="generate-obj-form" onSubmit={handleGenerate} className="space-y-5">
               {readyDocuments.length === 0 ? (
@@ -252,7 +294,7 @@ export const GenerateObjModal: React.FC<GenerateObjModalProps> = ({
                         setSelectedDocId(e.target.value);
                         setErrorMessage(null);
                       }}
-                      className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400"
+                      className="mt-1.5 min-h-11 sm:min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-base sm:text-sm text-slate-900 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400"
                     >
                       {readyDocuments.map((doc) => (
                         <option key={doc.id} value={doc.id}>
@@ -300,7 +342,7 @@ export const GenerateObjModal: React.FC<GenerateObjModalProps> = ({
                             onClick={() => setQuestionCount(count)}
                             aria-checked={active}
                             role="radio"
-                            className={`min-h-10 rounded-lg border px-3 py-2 font-mono text-sm font-medium tabular-nums disabled:opacity-40 ${
+                            className={`min-h-11 sm:min-h-10 rounded-lg border px-3 py-2 font-mono text-sm font-medium tabular-nums disabled:opacity-40 ${
                               active
                                 ? 'border-blue-700 bg-blue-700 text-white dark:border-blue-500 dark:bg-blue-600 dark:text-white'
                                 : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800'
@@ -326,7 +368,7 @@ export const GenerateObjModal: React.FC<GenerateObjModalProps> = ({
                         id="gen-difficulty"
                         value={difficulty}
                         onChange={(e) => setDifficulty(e.target.value as ObjDifficulty)}
-                        className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400"
+                        className="mt-1.5 min-h-11 sm:min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-base sm:text-sm text-slate-900 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400"
                       >
                         {DIFFICULTIES.map((item) => (
                           <option key={item} value={item}>
@@ -347,7 +389,7 @@ export const GenerateObjModal: React.FC<GenerateObjModalProps> = ({
                         id="gen-style"
                         value={questionStyle}
                         onChange={(e) => setQuestionStyle(e.target.value as ObjQuestionStyle)}
-                        className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400"
+                        className="mt-1.5 min-h-11 sm:min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-base sm:text-sm text-slate-900 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400"
                       >
                         {STYLES.map((item) => (
                           <option key={item} value={item}>
@@ -360,21 +402,21 @@ export const GenerateObjModal: React.FC<GenerateObjModalProps> = ({
 
                   {/* Included Grounding & Format Guarantees */}
                   <dl className="divide-y divide-slate-200 rounded-lg border border-slate-200 bg-slate-50/70 px-4 text-xs dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-950/40">
-                    <div className="flex items-center justify-between py-2.5">
+                    <div className="flex items-center justify-between gap-3 py-2.5">
                       <dt className="text-slate-600 dark:text-slate-300">Include detailed explanations</dt>
                       <dd className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
                         Yes
                       </dd>
                     </div>
-                    <div className="flex items-center justify-between py-2.5">
+                    <div className="flex items-center justify-between gap-3 py-2.5">
                       <dt className="text-slate-600 dark:text-slate-300">Include source page references</dt>
                       <dd className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
                         Yes
                       </dd>
                     </div>
-                    <div className="flex items-center justify-between py-2.5">
-                      <dt className="text-slate-600 dark:text-slate-300">Question format</dt>
-                      <dd className="font-medium text-slate-900 dark:text-slate-100">
+                    <div className="flex flex-col gap-1 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                      <dt className="shrink-0 text-slate-600 dark:text-slate-300">Question format</dt>
+                      <dd className="font-medium text-slate-900 sm:text-right dark:text-slate-100">
                         Objective A–D only (use Generate Theory for Essay/Structured)
                       </dd>
                     </div>
@@ -397,9 +439,14 @@ export const GenerateObjModal: React.FC<GenerateObjModalProps> = ({
           {stage === 'generating' && (
             <div className="space-y-5 py-3">
               <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300">
-                <p className="font-medium text-slate-900 dark:text-slate-100">
-                  {selectedDocument?.name}
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-medium text-slate-900 dark:text-slate-100">
+                    {selectedDocument?.name}
+                  </p>
+                  <span className="font-mono text-[11px] font-medium tabular-nums text-blue-700 dark:text-blue-400">
+                    Elapsed: {elapsedSeconds}s
+                  </span>
+                </div>
                 <p className="mt-0.5 font-mono tabular-nums">
                   {questionCount} OBJ · {difficulty} difficulty · {questionStyle} style
                 </p>
@@ -448,7 +495,7 @@ export const GenerateObjModal: React.FC<GenerateObjModalProps> = ({
                     {generationResult.questionSet.objCount === 1 ? '' : 's'}
                   </p>
                   <p className="mt-0.5 text-xs text-emerald-800 dark:text-emerald-300">
-                    Saved to your current browser session ({generationResult.usage.usageTrackingConnected ? 'Firestore synced' : 'Session Only · Firestore connection pending'}).
+                    Stored in your current browser session ({generationResult.usage.usageTrackingConnected ? 'Firestore synced' : 'Session Only · cleared on reload'}).
                   </p>
                 </div>
               </div>
@@ -495,13 +542,13 @@ export const GenerateObjModal: React.FC<GenerateObjModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="flex flex-wrap items-center justify-end gap-3 border-t border-slate-200 bg-slate-50 px-6 py-4 dark:border-slate-800 dark:bg-slate-950/60">
+        <div className="flex flex-col-reverse gap-2.5 border-t border-slate-200 bg-slate-50 px-4 py-3.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end sm:gap-3 sm:px-6 sm:py-4 dark:border-slate-800 dark:bg-slate-950/60">
           {stage === 'configure' && (
             <>
               <button
                 type="button"
                 onClick={onClose}
-                className="min-h-10 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                className="w-full sm:w-auto min-h-11 sm:min-h-10 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
               >
                 Cancel
               </button>
@@ -509,11 +556,15 @@ export const GenerateObjModal: React.FC<GenerateObjModalProps> = ({
                 <button
                   type="submit"
                   form="generate-obj-form"
-                  disabled={!selectedDocument || isBusy}
-                  className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:opacity-50 dark:bg-blue-600 dark:hover:bg-blue-500"
+                  disabled={!selectedDocument || isBusy || quotaExhausted}
+                  className="inline-flex w-full sm:w-auto min-h-11 sm:min-h-10 items-center justify-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:opacity-50 dark:bg-blue-600 dark:hover:bg-blue-500"
                 >
                   <BookOpen className="h-4 w-4" aria-hidden="true" />
-                  <span>Generate {questionCount} OBJ Questions</span>
+                  <span>
+                    {quotaExhausted
+                      ? 'Monthly Limit Reached'
+                      : `Generate ${questionCount} OBJ Questions`}
+                  </span>
                 </button>
               )}
             </>
@@ -530,7 +581,7 @@ export const GenerateObjModal: React.FC<GenerateObjModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="min-h-10 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                className="w-full sm:w-auto min-h-11 sm:min-h-10 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
               >
                 Close
               </button>
@@ -541,7 +592,7 @@ export const GenerateObjModal: React.FC<GenerateObjModalProps> = ({
                   onClose();
                   onLaunchExam(set);
                 }}
-                className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500"
+                className="inline-flex w-full sm:w-auto min-h-11 sm:min-h-10 items-center justify-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500"
               >
                 <Play className="h-4 w-4" aria-hidden="true" />
                 <span>Start Practice Exam</span>

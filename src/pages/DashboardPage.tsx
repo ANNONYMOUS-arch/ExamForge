@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowRight, BookOpen, FileText, Upload } from 'lucide-react';
+import { ArrowRight, BookMarked, BookOpen, FileText, Upload } from 'lucide-react';
 import type {
   ActivityEntry,
   AppRoute,
@@ -21,6 +21,7 @@ interface DashboardPageProps {
   onOpenUploadModal: () => void;
   onOpenGenerateModal: (docId?: string) => void;
   onOpenGenerateTheoryModal: (docId?: string) => void;
+  onOpenGenerateSummaryModal: (docId?: string) => void;
   onOpenQuestionSet: (set: QuestionSet) => void;
 }
 
@@ -34,6 +35,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   onOpenUploadModal,
   onOpenGenerateModal,
   onOpenGenerateTheoryModal,
+  onOpenGenerateSummaryModal,
   onOpenQuestionSet,
 }) => {
   const totalObjQuestions = questionSets.reduce((sum, s) => sum + s.objCount, 0);
@@ -44,13 +46,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   return (
     <div className="space-y-8">
       <DemoNoticeBanner
-        title="Workspace & Phase 5 Generation and Source Verification"
-        description="Upload a text-based PDF to extract pages, generate grounded OBJ or Theory & Essay questions via server-side Gemini AI, and verify answers against extracted pages inside the Question Library."
+        title="Public Beta · Session-Only Study Workspace"
+        description="Upload a text-based PDF to extract pages, generate OBJ or Theory questions, verify answers against extracted pages, or create Smart PDF Summaries. Uploaded PDFs and generated materials do not persist permanently across reloads or server restarts, usage counters may reset when the server restarts, and permanent accounts or cloud synchronization are not yet available."
       />
 
       {/* Welcome Header */}
-      <section className="flex flex-col gap-4 border-b border-slate-200 pb-6 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
-        <div>
+      <section className="flex flex-col gap-4 border-b border-slate-200 pb-6 xl:flex-row xl:items-center xl:justify-between dark:border-slate-800">
+        <div className="min-w-0">
           <p className="text-xs font-medium text-blue-700 dark:text-blue-400">
             {profile.faculty} · {profile.department}
           </p>
@@ -62,81 +64,109 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 shrink-0">
+        <div className="grid grid-cols-2 gap-2.5 sm:flex sm:flex-wrap sm:items-center sm:gap-3">
+          <button
+            type="button"
+            onClick={onOpenUploadModal}
+            className="order-first col-span-2 sm:order-last sm:col-span-1 inline-flex min-h-11 sm:min-h-10 items-center justify-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap"
+          >
+            <Upload className="h-4 w-4" aria-hidden="true" />
+            <span>Upload PDF</span>
+          </button>
           <button
             type="button"
             onClick={() => onOpenGenerateModal()}
-            className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+            className="inline-flex min-h-11 sm:min-h-10 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3 sm:px-4 py-2 text-xs sm:text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
           >
-            <BookOpen className="h-4 w-4" aria-hidden="true" />
+            <BookOpen className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>Generate OBJ</span>
           </button>
           <button
             type="button"
             onClick={() => onOpenGenerateTheoryModal()}
-            className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+            className="inline-flex min-h-11 sm:min-h-10 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3 sm:px-4 py-2 text-xs sm:text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
           >
-            <FileText className="h-4 w-4" aria-hidden="true" />
+            <FileText className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>Generate Theory</span>
           </button>
           <button
             type="button"
-            onClick={onOpenUploadModal}
-            className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap"
+            onClick={() => onOpenGenerateSummaryModal()}
+            className="col-span-2 sm:col-span-1 inline-flex min-h-11 sm:min-h-10 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3 sm:px-4 py-2 text-xs sm:text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
           >
-            <Upload className="h-4 w-4" aria-hidden="true" />
-            <span>Upload PDF</span>
+            <BookMarked className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>Smart Summary</span>
           </button>
         </div>
       </section>
 
-      {/* Summary Metrics (Single-Level Surface, Tabular Numerals) */}
+      {/* Summary Metrics (Compact Single-Column on Phones, Multi-Column Grid on Tablet/Desktop) */}
       <section aria-label="Workspace summary metrics">
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Total Uploaded Documents
-            </p>
-            <p className="mt-2 font-mono text-2xl font-semibold text-slate-900 tabular-nums dark:text-slate-50">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 xl:grid-cols-4">
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:block sm:p-5 dark:border-slate-800 dark:bg-slate-900">
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Total Uploaded Documents
+              </p>
+              <p className="mt-0.5 sm:mt-1 text-xs text-slate-500 sm:hidden dark:text-slate-400">
+                Allowance: {limits.maxMonthlyPdfUploads} PDFs / month
+              </p>
+            </div>
+            <p className="shrink-0 font-mono text-2xl font-semibold text-slate-900 tabular-nums sm:mt-2 dark:text-slate-50">
               {documents.length}
             </p>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            <p className="mt-1 hidden text-xs text-slate-500 sm:block dark:text-slate-400">
               Allowance: {limits.maxMonthlyPdfUploads} PDFs / month
             </p>
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Total Questions Available
-            </p>
-            <p className="mt-2 font-mono text-2xl font-semibold text-slate-900 tabular-nums dark:text-slate-50">
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:block sm:p-5 dark:border-slate-800 dark:bg-slate-900">
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Total Questions Available
+              </p>
+              <p className="mt-0.5 text-xs text-slate-500 tabular-nums sm:hidden dark:text-slate-400">
+                {totalObjQuestions} OBJ · {totalTheoryQuestions} Theory
+              </p>
+            </div>
+            <p className="shrink-0 font-mono text-2xl font-semibold text-slate-900 tabular-nums sm:mt-2 dark:text-slate-50">
               {totalQuestionsGenerated}
             </p>
-            <p className="mt-1 text-xs text-slate-500 tabular-nums dark:text-slate-400">
+            <p className="mt-1 hidden text-xs text-slate-500 tabular-nums sm:block dark:text-slate-400">
               {totalObjQuestions} OBJ · {totalTheoryQuestions} Theory
             </p>
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Question Sets in Workspace
-            </p>
-            <p className="mt-2 font-mono text-2xl font-semibold text-slate-900 tabular-nums dark:text-slate-50">
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:block sm:p-5 dark:border-slate-800 dark:bg-slate-900">
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Question Sets in Workspace
+              </p>
+              <p className="mt-0.5 text-xs text-slate-500 tabular-nums sm:hidden dark:text-slate-400">
+                Session library limit: {limits.maxSavedQuestionSets} sets
+              </p>
+            </div>
+            <p className="shrink-0 font-mono text-2xl font-semibold text-slate-900 tabular-nums sm:mt-2 dark:text-slate-50">
               {questionSets.length}
             </p>
-            <p className="mt-1 text-xs text-slate-500 tabular-nums dark:text-slate-400">
-              Library limit: {limits.maxSavedQuestionSets} saved sets
+            <p className="mt-1 hidden text-xs text-slate-500 tabular-nums sm:block dark:text-slate-400">
+              Session library limit: {limits.maxSavedQuestionSets} sets
             </p>
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Configured Generation Cap
-            </p>
-            <p className="mt-2 font-mono text-2xl font-semibold text-slate-900 tabular-nums dark:text-slate-50">
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:block sm:p-5 dark:border-slate-800 dark:bg-slate-900">
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Configured Generation Cap
+              </p>
+              <p className="mt-0.5 text-xs text-slate-500 sm:hidden dark:text-slate-400">
+                Max OBJ / Theory per request
+              </p>
+            </div>
+            <p className="shrink-0 font-mono text-2xl font-semibold text-slate-900 tabular-nums sm:mt-2 dark:text-slate-50">
               {limits.maxObjQuestionsPerGeneration} / {limits.maxTheoryQuestionsPerGeneration}
             </p>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            <p className="mt-1 hidden text-xs text-slate-500 sm:block dark:text-slate-400">
               Max OBJ / Theory per request
             </p>
           </div>
@@ -151,7 +181,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             Quick Access
           </h3>
 
-          <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h4 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-50">
@@ -167,7 +197,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenGenerateModal()}
-                className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap"
+                className="inline-flex min-h-11 sm:min-h-10 w-full sm:w-auto items-center justify-center gap-1.5 rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap"
               >
                 <span>Generate OBJ Questions</span>
                 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -179,14 +209,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     ? onOpenQuestionSet(firstQuestionSet)
                     : onNavigate('/library')
                 }
-                className="text-xs font-medium text-blue-700 hover:underline dark:text-blue-400 whitespace-nowrap"
+                className="inline-flex min-h-10 items-center text-xs font-medium text-blue-700 hover:underline dark:text-blue-400 whitespace-nowrap"
               >
                 Preview Sample Set
               </button>
             </div>
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h4 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-50">
@@ -202,7 +232,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenGenerateTheoryModal()}
-                className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap"
+                className="inline-flex min-h-11 sm:min-h-10 w-full sm:w-auto items-center justify-center gap-1.5 rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap"
               >
                 <span>Generate Theory Questions</span>
                 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -210,9 +240,40 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               <button
                 type="button"
                 onClick={() => onNavigate('/library')}
-                className="text-xs font-medium text-blue-700 hover:underline dark:text-blue-400 whitespace-nowrap"
+                className="inline-flex min-h-10 items-center text-xs font-medium text-blue-700 hover:underline dark:text-blue-400 whitespace-nowrap"
               >
                 Open Question Library
+              </button>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h4 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-50">
+                  Smart PDF Summaries
+                </h4>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                  Condense long lecture PDFs into Quick, Detailed, Chapter-by-Chapter, Revision Notes, or Simplified study summaries with PDF export.
+                </p>
+              </div>
+              <BookMarked className="h-5 w-5 shrink-0 text-blue-700 dark:text-blue-400" aria-hidden="true" />
+            </div>
+            <div className="mt-4 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => onOpenGenerateSummaryModal()}
+                className="inline-flex min-h-11 sm:min-h-10 w-full sm:w-auto items-center justify-center gap-1.5 rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap"
+              >
+                <span>Create Smart Summary</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('/summaries')}
+                className="inline-flex min-h-10 items-center text-xs font-medium text-blue-700 hover:underline dark:text-blue-400 whitespace-nowrap"
+              >
+                Open Summary Library
               </button>
             </div>
           </div>
@@ -222,12 +283,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         <section className="space-y-4 lg:col-span-7">
           <div className="flex items-center justify-between gap-2">
             <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-50">
-              Recent Activity (Demonstration Log)
+              Recent Activity (Session Log)
             </h3>
             <button
               type="button"
               onClick={() => onNavigate('/library')}
-              className="text-xs font-medium text-blue-700 hover:underline dark:text-blue-400 whitespace-nowrap"
+              className="inline-flex min-h-10 items-center text-xs font-medium text-blue-700 hover:underline dark:text-blue-400 whitespace-nowrap"
             >
               View all sets
             </button>
@@ -238,10 +299,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               {recentActivity.map((entry) => (
                 <li
                   key={entry.id}
-                  className="flex flex-col gap-1 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
+                  className="flex flex-col gap-1 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-5"
                 >
                   <div className="min-w-0">
-                    <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                    <p className="text-sm font-medium text-slate-900 break-words dark:text-slate-100">
                       {entry.action}
                     </p>
                     <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">

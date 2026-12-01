@@ -504,3 +504,32 @@ test('enforces usage limits, monthly quota, spending ceiling, and handles API er
     (err: unknown) => err instanceof GeminiServiceError && err.code === 'TIMEOUT',
   );
 });
+
+test('generateTheoryQuestionsWithGemini enforces overallTimeoutMs deadline and rolls back monthly quota', async () => {
+  const ledger = new SessionUsageLedger();
+  const payload = makeTheoryRequestPayload();
+
+  await assert.rejects(
+    () =>
+      generateTheoryQuestionsWithGemini(payload, {
+        usageLedger: ledger,
+        overallTimeoutMs: 60,
+        timeoutMs: 2_000,
+        maxRetries: 0,
+        invoker: ({ signal }) =>
+          new Promise((_resolve, reject) => {
+            const onAbort = () => reject(new Error('Aborted by Theory overall deadline'));
+            if (signal?.aborted) {
+              onAbort();
+              return;
+            }
+            signal?.addEventListener('abort', onAbort, { once: true });
+          }),
+      }),
+    (err: unknown) =>
+      err instanceof GeminiServiceError && err.code === 'TIMEOUT' && err.httpStatus === 504,
+  );
+
+  assert.equal(ledger.getUserGenerationCount(payload.userId), 0);
+});
+

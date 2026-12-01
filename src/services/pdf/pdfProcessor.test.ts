@@ -363,3 +363,73 @@ test('10: reports sequential processing progress and blocks duplicate concurrent
   assert.equal(completed.metadata.pageCount, 2);
   assert.equal(processor.isBusy(), false);
 });
+
+test('11: handles short 1-page, long >10-page, multi-chapter with equations, multi-column tables, unusual formatting, and password-protected PDFs', async () => {
+  // Category A: Short 1-page PDF
+  const shortBytes = buildTestPdfBytes([
+    ['Lecture 1 Brief', 'Photosynthesis converts light energy into chemical ATP and NADPH.'],
+  ]);
+  const shortRes = await extractPdfFromBytes(
+    shortBytes,
+    { originalFileName: 'short_note.pdf', fileSizeBytes: shortBytes.byteLength },
+    { documentTitle: 'Short Note', loader: realNodePdfLoader },
+  );
+  assert.equal(shortRes.metadata.pageCount, 1);
+  assert.match(shortRes.pages[0].text, /Photosynthesis converts light energy/);
+
+  // Category B: Long multi-page PDF (12 pages)
+  const longPageLines = Array.from({ length: 12 }, (_, idx) => [
+    `Chapter ${Math.floor(idx / 4) + 1}: Section ${idx + 1}`,
+    `Detailed thermodynamic derivation on page ${idx + 1}: dG = dH - T * dS and E = mc^2.`,
+  ]);
+  const longBytes = buildTestPdfBytes(longPageLines);
+  const longRes = await extractPdfFromBytes(
+    longBytes,
+    { originalFileName: 'thermo_long.pdf', fileSizeBytes: longBytes.byteLength },
+    { documentTitle: 'Thermodynamics Textbook', loader: realNodePdfLoader, yieldEveryPages: 4 },
+  );
+  assert.equal(longRes.metadata.pageCount, 12);
+  assert.equal(longRes.pages[11].pageNumber, 12);
+  assert.match(longRes.pages[0].text, /dG = dH - T \* dS/);
+  assert.match(longRes.pages[0].text, /E = mc\^2/);
+
+  // Category C: Multi-column table alignment via normalizePageTextItems
+  const tableText = normalizePageTextItems([
+    { str: 'Parameter', transform: [12, 0, 0, 12, 72, 740], width: 55, height: 12 },
+    { str: 'Value', transform: [12, 0, 0, 12, 240, 740], width: 32, height: 12 },
+    { str: 'Unit', transform: [12, 0, 0, 12, 360, 740], width: 25, height: 12, hasEOL: true },
+    { str: 'Km', transform: [12, 0, 0, 12, 72, 724], width: 20, height: 12 },
+    { str: '2.5', transform: [12, 0, 0, 12, 240, 724], width: 18, height: 12 },
+    { str: 'mM', transform: [12, 0, 0, 12, 360, 724], width: 20, height: 12, hasEOL: true },
+  ]);
+  assert.match(tableText, /Parameter \| Value \| Unit/);
+  assert.match(tableText, /Km \| 2\.5 \| mM/);
+
+  // Category D: Unusual formatting (control characters + hyphenated wraps)
+  const messyText = normalizePageTextItems([
+    { str: 'Cell\u0000 photo-', transform: [12, 0, 0, 12, 72, 700], width: 70, height: 12, hasEOL: true },
+    { str: 'synthesis pathway.', transform: [12, 0, 0, 12, 72, 686], width: 95, height: 12, hasEOL: true },
+  ]);
+  assert.equal(messyText, 'Cell photosynthesis pathway.');
+
+  // Category E: Password-protected PDF rejection (mocked PasswordException from PDF.js)
+  const passwordLoader: PdfDocumentLoader = async () => {
+    const err = new Error('No password given') as Error & { name: string };
+    err.name = 'PasswordException';
+    throw err;
+  };
+  const headerOnly = new TextEncoder().encode('%PDF-1.4\n%%EOF');
+  await assert.rejects(
+    () =>
+      extractPdfFromBytes(
+        headerOnly,
+        { originalFileName: 'locked.pdf', fileSizeBytes: headerOnly.byteLength },
+        { documentTitle: 'Locked PDF', loader: passwordLoader },
+      ),
+    (err: unknown) =>
+      err instanceof PdfProcessingError &&
+      err.code === 'PASSWORD_PROTECTED_PDF' &&
+      /password-protected/i.test(err.message),
+  );
+});
+

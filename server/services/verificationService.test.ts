@@ -518,3 +518,58 @@ test('Deterministic helper checks: isQuoteGroundedInPages & validateVerification
   );
   assert.equal(validSingle.valid, true);
 });
+
+test('13. Stops remaining verification batches on 429 RATE_LIMITED and preserves original answers', async () => {
+  const ledger = new SessionUsageLedger();
+  // 14 questions with MAX_ITEMS_PER_BATCH=4 forces 4 batches (4, 4, 4, 2)
+  const manyObj = Array.from({ length: 14 }, (_, idx) => makeObjQuestion(`obj-${idx + 1}`));
+  let batchCalls = 0;
+
+  const res = await verifyQuestionsWithGemini(
+    makeVerifyBody({
+      objectiveQuestions: manyObj,
+      theoryQuestions: [],
+    }),
+    {
+      usageLedger: ledger,
+      maxRetries: 0,
+      invoker: async () => {
+        batchCalls += 1;
+        if (batchCalls === 1) {
+          return {
+            text: JSON.stringify({
+              results: manyObj.slice(0, 4).map((q) => ({
+                questionId: q.id,
+                status: 'VERIFIED',
+                summary: 'Confirmed on page 1.',
+                warnings: [],
+                evidencePageNumbers: [1],
+                evidenceExcerpt:
+                  'Non-preemptive Shortest Job First (SJF) schedules the ready process with the smallest next CPU burst',
+                objChecks: {
+                  answerSupportedBySource: true,
+                  explanationAgreesWithAnswer: true,
+                  singleDefensibleAnswer: true,
+                  multiplePotentiallyCorrect: false,
+                  introducesUnsupportedInfo: false,
+                },
+              })),
+            }),
+          };
+        }
+        const err = new Error('429 RESOURCE_EXHAUSTED') as Error & { status?: number };
+        err.status = 429;
+        throw err;
+      },
+    },
+  );
+
+  // Batch 1 succeeded, Batch 2 hit 429, Batches 3 & 4 must be skipped immediately
+  assert.equal(batchCalls, 2);
+  assert.equal(res.results.length, 14);
+  assert.equal(res.results[3].verification.status, 'VERIFIED');
+  assert.equal(res.results[4].verification.status, 'VERIFICATION_FAILED');
+  assert.equal(res.results[13].verification.status, 'VERIFICATION_FAILED');
+  assert.ok(res.results[13].verification.summary.includes('Original answer preserved'));
+});
+

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  BookMarked,
   BookOpen,
   ChevronDown,
   FileText,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { AppRoute, ThemeMode, UserProfile } from '../types/domain';
 import { BrandMark } from '../components/ui/BrandMark';
+import { ContactDetailsList } from '../components/ui/ContactInfo';
 import { ThemeToggle } from '../components/ui/ThemeToggle';
 import { getInitials } from '../utils/formatters';
 
@@ -38,6 +40,7 @@ const WORKSPACE_NAV_ITEMS: NavItem[] = [
   { route: '/dashboard', label: 'Dashboard', Icon: LayoutDashboard },
   { route: '/documents', label: 'PDF Documents', Icon: FileText },
   { route: '/library', label: 'Question Library', Icon: BookOpen },
+  { route: '/summaries', label: 'Smart Summaries', Icon: BookMarked },
   { route: '/settings', label: 'Settings', Icon: Settings },
 ];
 
@@ -65,9 +68,28 @@ export const AppShell: React.FC<AppShellProps> = ({
         setProfileMenuOpen(false);
       }
     };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setMobileNavOpen(false);
+        setProfileMenuOpen(false);
+      }
+    };
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
   }, []);
+
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [mobileNavOpen]);
 
   const handleNavClick = (to: AppRoute) => {
     setMobileNavOpen(false);
@@ -76,9 +98,9 @@ export const AppShell: React.FC<AppShellProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 lg:flex">
+    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 lg:flex print:block print:bg-white">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col lg:border-r lg:border-slate-200 lg:bg-white dark:lg:border-slate-800 dark:lg:bg-slate-900">
+      <aside className="hidden print:hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col lg:border-r lg:border-slate-200 lg:bg-white dark:lg:border-slate-800 dark:lg:bg-slate-900">
         <div className="flex h-16 items-center border-b border-slate-200 px-6 dark:border-slate-800">
           <button
             type="button"
@@ -131,18 +153,24 @@ export const AppShell: React.FC<AppShellProps> = ({
 
       {/* Mobile Navigation Drawer */}
       {mobileNavOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden">
+        <div className="fixed inset-0 z-50 print:hidden lg:hidden">
           <div
-            className="fixed inset-0 bg-slate-950/50"
+            className="fixed inset-0 bg-slate-950/50 backdrop-blur-[1px]"
             aria-hidden="true"
             onClick={() => setMobileNavOpen(false)}
           />
           <aside
-            aria-label="Mobile workspace navigation"
-            className="relative flex h-full w-72 max-w-[85vw] flex-col border-r border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
+            aria-label="Mobile workspace drawer"
+            className="relative flex h-full w-72 max-w-[85vw] flex-col border-r border-slate-200 bg-white pt-[env(safe-area-inset-top)] pb-[max(0.75rem,env(safe-area-inset-bottom))] dark:border-slate-800 dark:bg-slate-900"
           >
             <div className="flex h-14 items-center justify-between border-b border-slate-200 px-4 dark:border-slate-800">
-              <BrandMark />
+              <button
+                type="button"
+                onClick={() => handleNavClick('/')}
+                className="min-h-11 inline-flex items-center rounded-md"
+              >
+                <BrandMark />
+              </button>
               <button
                 type="button"
                 onClick={() => setMobileNavOpen(false)}
@@ -153,7 +181,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               </button>
             </div>
 
-            <nav className="flex-1 space-y-1 px-3 py-4">
+            <nav aria-label="Mobile workspace navigation" className="flex-1 overflow-y-auto space-y-1 px-3 py-4">
               {WORKSPACE_NAV_ITEMS.map(({ route, label, Icon }) => {
                 const active = currentRoute === route;
                 return (
@@ -176,6 +204,12 @@ export const AppShell: React.FC<AppShellProps> = ({
             </nav>
 
             <div className="border-t border-slate-200 p-4 space-y-2 dark:border-slate-800">
+              <div className="pb-1 text-xs text-slate-500 dark:text-slate-400">
+                <p className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                  {profile.fullName} · {profile.department}
+                </p>
+                <p className="mt-0.5 truncate">{profile.universityName}</p>
+              </div>
               <button
                 type="button"
                 onClick={() => handleNavClick('/')}
@@ -198,16 +232,16 @@ export const AppShell: React.FC<AppShellProps> = ({
       )}
 
       {/* Main Content Area */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-xs dark:border-slate-800 dark:bg-slate-900/95">
-          <div className="flex h-14 items-center justify-between gap-3 px-4 sm:h-16 sm:px-6 lg:px-8">
-            <div className="flex min-w-0 items-center gap-3">
+      <div className="flex min-w-0 flex-1 flex-col print:block">
+        <header className="app-shell-header print:hidden sticky top-0 z-30 border-b border-slate-200 bg-white/95 pt-[env(safe-area-inset-top)] backdrop-blur-xs dark:border-slate-800 dark:bg-slate-900/95">
+          <div className="flex h-14 items-center justify-between gap-2 px-3 sm:h-16 sm:gap-3 sm:px-6 lg:px-8">
+            <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
               <button
                 type="button"
                 onClick={() => setMobileNavOpen(true)}
                 aria-label="Open navigation menu"
                 aria-expanded={mobileNavOpen}
-                className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 lg:hidden dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 shrink-0"
+                className="inline-flex h-11 w-11 items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 lg:hidden dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 shrink-0"
               >
                 <Menu className="h-5 w-5" aria-hidden="true" />
               </button>
@@ -223,7 +257,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-2.5 shrink-0">
+            <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
               {headerAction && <div className="hidden sm:block">{headerAction}</div>}
               <ThemeToggle theme={theme} onToggle={onToggleTheme} />
 
@@ -234,7 +268,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                   aria-expanded={profileMenuOpen}
                   aria-haspopup="menu"
                   aria-label="Student profile menu"
-                  className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap"
+                  className="inline-flex min-h-11 sm:min-h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap"
                 >
                   <span className="flex h-6 w-6 items-center justify-center rounded-md bg-blue-700 text-xs font-semibold text-white dark:bg-blue-600">
                     {getInitials(profile.fullName)}
@@ -248,7 +282,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 {profileMenuOpen && (
                   <div
                     role="menu"
-                    className="absolute right-0 mt-2 w-64 rounded-xl border border-slate-200 bg-white p-2 shadow-sm dark:border-slate-800 dark:bg-slate-900"
+                    className="absolute right-0 mt-2 w-64 max-w-[calc(100vw-1.5rem)] rounded-xl border border-slate-200 bg-white p-2 shadow-sm dark:border-slate-800 dark:bg-slate-900"
                   >
                     <div className="border-b border-slate-200 px-3 py-2.5 dark:border-slate-800">
                       <p className="text-sm font-medium text-slate-900 dark:text-slate-50">
@@ -258,7 +292,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                         {profile.universityEmail}
                       </p>
                       <p className="mt-1 text-xs text-blue-700 dark:text-blue-400">
-                        Demo Student Preview
+                        Public Beta · Session Only
                       </p>
                     </div>
                     <div className="py-1">
@@ -288,9 +322,21 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-5 sm:px-6 sm:py-6 lg:px-8 lg:py-8">
           {children}
         </main>
+
+        <footer
+          aria-label="ExamForge support contact"
+          className="print:hidden border-t border-slate-200 bg-white/80 pb-[env(safe-area-inset-bottom)] dark:border-slate-800 dark:bg-slate-900/60"
+        >
+          <div className="mx-auto flex w-full max-w-6xl flex-col gap-2 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              ExamForge Support
+            </span>
+            <ContactDetailsList variant="footer" />
+          </div>
+        </footer>
       </div>
     </div>
   );

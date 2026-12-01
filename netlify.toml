@@ -1,0 +1,31 @@
+# Netlify configuration for ExamForge Public Beta frontend (https://examforge01.netlify.app)
+#
+# Architecture notes:
+# - Netlify builds and serves the static React/Vite SPA from dist/ via `npm run build:client`.
+# - Express API routes (/api/*, SSE streaming on /api/summaries/generate, PDF policy validation,
+#   and Gemini generation) run on a separate Node.js backend service (`npm run build && npm start`).
+# - Configure `VITE_API_BASE_URL` in Netlify environment variables to point directly to your
+#   Node.js backend origin (no trailing slash). Direct HTTPS calls via VITE_API_BASE_URL preserve
+#   unbuffered SSE progress streaming and 65s–75s AI deadlines without Netlify's ~26s proxy limit
+#   or hardcoded backend hostnames in netlify.toml.
+# - Configure `ALLOWED_ORIGIN=https://examforge01.netlify.app` on the Node.js backend.
+
+[build]
+  command = "npm run build:client"
+  publish = "dist"
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

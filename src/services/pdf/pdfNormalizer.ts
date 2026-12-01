@@ -72,13 +72,20 @@ export function normalizePageTextItems(items: ReadonlyArray<PdfTextItemLike>): s
       lastEndX = x + (typeof item.width === 'number' ? item.width : rawStr.length * 4);
     } else if (currentLine) {
       if (rawStr) {
+        const horizontalGap = x - lastEndX;
+        const isColumnJump =
+          currentLine.text.length > 0 &&
+          !currentLine.text.endsWith('|') &&
+          !rawStr.startsWith('|') &&
+          horizontalGap > Math.max(24, fontHeight * 2.0);
         const needsSpace =
           currentLine.text.length > 0 &&
           !currentLine.text.endsWith(' ') &&
           !rawStr.startsWith(' ') &&
-          x - lastEndX > Math.max(1.5, fontHeight * 0.12);
+          horizontalGap > Math.max(1.5, fontHeight * 0.12);
 
-        currentLine.text += (needsSpace ? ' ' : '') + rawStr;
+        const separator = isColumnJump ? ' | ' : needsSpace ? ' ' : '';
+        currentLine.text += separator + rawStr;
         lastEndX = Math.max(
           lastEndX,
           x + (typeof item.width === 'number' ? item.width : rawStr.length * 4),
@@ -119,8 +126,18 @@ export function normalizePageTextItems(items: ReadonlyArray<PdfTextItemLike>): s
     const verticalGap = Math.abs(prev.y - curr.y);
     const expectedLineStep = Math.max(10, prev.height * 1.45);
     const endsSentence = /[.!?:]$/.test(prev.text);
+    const prevIsHeadingLine =
+      prev.text.length <= 105 &&
+      !/[.!?]$/.test(prev.text) &&
+      (prev.height > curr.height * 1.15 ||
+        /^(?:chapter|module|unit|lecture|part|lesson)\s+(?:[ivxlcdm]+|\d+)(?:[:.\s\-–—]+.+)?$/i.test(prev.text) ||
+        /^(?:section|sec\.)\s+\d+(?:\.\d+)*(?:[:.\s\-–—]+.+)?$/i.test(prev.text));
 
-    if (verticalGap > expectedLineStep * 1.35 || (verticalGap > expectedLineStep * 1.05 && endsSentence)) {
+    if (
+      prevIsHeadingLine ||
+      verticalGap > expectedLineStep * 1.35 ||
+      (verticalGap > expectedLineStep * 1.05 && endsSentence)
+    ) {
       paragraphs.push(buffer.join(' ').replace(/\s+/g, ' ').trim());
       buffer = [curr.text];
     } else {

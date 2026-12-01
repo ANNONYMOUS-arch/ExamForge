@@ -2,6 +2,7 @@ import type {
   ActivityEntry,
   DocumentRecord,
   QuestionSet,
+  SummaryRecord,
   UserProfile,
 } from '../types/domain';
 
@@ -483,5 +484,199 @@ export const DEMO_RECENT_ACTIVITY: ActivityEntry[] = [
     courseCode: 'LAW 302',
     timestamp: '2026-11-18',
     kind: 'export',
+  },
+];
+
+export const DEMO_SUMMARIES: SummaryRecord[] = [
+  {
+    id: 'sum-demo-csc301',
+    ownerId: 'demo-student-01',
+    title: 'CSC 301 Chapter-by-Chapter Summary — Operating Systems: Process Scheduling & Deadlocks',
+    documentId: 'doc-csc301',
+    sourceDocumentName: 'Operating Systems — Process Scheduling & Deadlocks',
+    sourceFileName: 'CSC301_Module4_Scheduling_Deadlocks.pdf',
+    courseCode: 'CSC 301',
+    courseName: 'Operating Systems',
+    format: 'chapter_by_chapter',
+    length: 'medium',
+    createdAt: '2026-11-24T10:15:00.000Z',
+    isDemonstrationData: true,
+    persistenceStatus: 'demonstration',
+    overallStatus: 'completed',
+    consolidation: {
+      mainSubject: 'CPU Scheduling Algorithms and Deadlock Handling in Operating Systems',
+      overview:
+        'This lecture module examines how operating system kernels multiplex CPU time among ready processes and prevent or avoid circular resource-waiting deadlocks. Preemptive and non-preemptive scheduling policies trade off average waiting time, interactive response time, and context-switch overhead, while deadlock management contrasts structural Coffman-condition prevention against dynamic safe-state avoidance.',
+      centralIdeas: [
+        'Non-preemptive Shortest Job First (SJF) provably minimizes average waiting time across known burst times, though practical systems estimate future bursts exponentially.',
+        'Round Robin scheduling ensures bounded interactive response time governed by time quantum q, degrading toward FCFS when q grows arbitrarily large.',
+        'Deadlock requires all four Coffman conditions simultaneously: Mutual Exclusion, Hold and Wait, No Preemption, and Circular Wait.',
+        'Banker’s Algorithm avoids unsafe resource states by simulating each request against remaining process claims before granting allocation.',
+      ],
+      conceptRelationships: [
+        'Choosing an overly small Round Robin quantum reduces waiting latency for interactive processes while increasing context-switch overhead and lowering effective CPU throughput.',
+        'Deadlock prevention breaks one of the four Coffman conditions statically (e.g., total lock ordering breaks Circular Wait), whereas deadlock avoidance permits those conditions structurally and evaluates runtime allocation safety.',
+      ],
+      majorConclusions: [
+        'No single scheduling heuristic optimizes throughput, fairness, and interactivity simultaneously; multilevel feedback queues combine priority responsiveness with starvation prevention.',
+        'Imposing strict total rank ordering on kernel locks eliminates circular wait chains without runtime banker state-checks.',
+      ],
+      revisionPoints: [
+        'Memorize the four Coffman conditions: Mutual Exclusion, Hold and Wait, No Preemption, Circular Wait.',
+        'Explain why SJF minimizes average waiting time and why exponential averaging predicts CPU bursts.',
+        'Contrast Prevention (static structural elimination) vs Avoidance (Banker’s safe-sequence check).',
+      ],
+    },
+    sections: [
+      {
+        sectionId: 'sec-1-p1-10',
+        index: 1,
+        originalHeading: 'Module 4.1: CPU Scheduling Criteria & Algorithms',
+        sourceDocumentName: 'Operating Systems — Process Scheduling & Deadlocks',
+        pageNumbers: [2, 4, 7, 8],
+        processingStatus: 'completed',
+        sectionOverview:
+          'Covers CPU scheduling metrics (turnaround time, waiting time, response time) and compares FCFS, SJF, and Round Robin scheduling policies.',
+        importantExplanations: [
+          'First-Come, First-Served (FCFS) dispatches processes strictly in ready-queue arrival order, exposing short tasks to the convoy effect behind long CPU-bound jobs.',
+          'Shortest Job First (SJF) selects the ready task with the smallest next CPU burst, minimizing average waiting time when burst lengths are known.',
+          'Round Robin assigns a fixed time quantum q so every ready task receives CPU time periodically; when q exceeds all burst lengths, Round Robin degenerates into FCFS.',
+        ],
+        explanatoryWordingNotes: [
+          'Think of the convoy effect like a single slow freight truck blocking fast passenger cars on a one-lane road.',
+        ],
+        keyPoints: [
+          'Turnaround time equals completion time minus arrival time.',
+          'Exponential burst prediction blends recent burst observation with prior history using smoothing factor alpha.',
+          'Context-switch overhead rises sharply when q approaches the kernel dispatch time.',
+        ],
+        definitions: [
+          {
+            term: 'Turnaround Time',
+            definition: 'Total elapsed interval from process submission to completion, including ready-queue waiting and execution.',
+            pageNumbers: [2],
+            sourceSupported: true,
+          },
+          {
+            term: 'Convoy Effect',
+            definition: 'Throughput and waiting-time degradation when multiple short I/O-bound processes wait behind one long CPU-bound process.',
+            pageNumbers: [4],
+            sourceSupported: true,
+          },
+        ],
+        formulas: [
+          {
+            name: 'Exponential CPU Burst Prediction',
+            expression: 'tau_(n+1) = alpha * t_n + (1 - alpha) * tau_n',
+            meaning: 'Predicts the next CPU burst tau_(n+1) from the latest observed burst t_n and prior estimate tau_n weighted by 0 <= alpha <= 1.',
+            pageNumbers: [4],
+            preservedFromSource: true,
+          },
+        ],
+        processes: [
+          {
+            title: 'Round Robin Dispatch Cycle',
+            steps: [
+              'Pick the head process from the FIFO ready queue and arm the hardware timer for quantum q.',
+              'If the process finishes or blocks for I/O before q expires, dispatch the next ready process immediately.',
+              'If the timer expires first, preempt the running process and append it to the tail of the ready queue.',
+            ],
+            pageNumbers: [7],
+          },
+        ],
+        comparisons: [
+          {
+            topic: 'SJF vs. Round Robin',
+            comparisonSummary: 'SJF minimizes average waiting time at the risk of starving long jobs, whereas Round Robin guarantees bounded response time at higher context-switch cost.',
+            pageNumbers: [4, 7, 8],
+          },
+        ],
+        examples: [
+          {
+            title: 'Quantum Scaling Trade-off',
+            description: 'With q = 20 ms and context-switch time = 1 ms, overhead stays near 5%, whereas q = 2 ms wastes one-third of CPU time switching.',
+            isIllustrative: true,
+            pageNumbers: [],
+          },
+        ],
+        sourceEvidenceExcerpts: [
+          'Non-preemptive Shortest Job First (SJF) schedules the ready process with the smallest next CPU burst, provably minimizing average waiting time.',
+          'As the time quantum q becomes very large relative to CPU bursts, Round Robin degrades to First-Come, First-Served ordering.',
+        ],
+        evidenceVerifiedAgainstPages: true,
+      },
+      {
+        sectionId: 'sec-2-p11-22',
+        index: 2,
+        originalHeading: 'Module 4.2: Deadlock Characterization, Prevention & Banker’s Algorithm',
+        sourceDocumentName: 'Operating Systems — Process Scheduling & Deadlocks',
+        pageNumbers: [12, 15, 19],
+        processingStatus: 'completed',
+        sectionOverview:
+          'Defines the four Coffman conditions for deadlock and compares structural deadlock prevention with safe-state avoidance.',
+        importantExplanations: [
+          'Deadlock occurs only when Mutual Exclusion, Hold and Wait, No Preemption, and Circular Wait hold simultaneously across a set of processes.',
+          'Imposing a strict ascending rank order on all lock types structurally breaks Circular Wait because no process may request a lower-ranked lock while holding a higher-ranked one.',
+          'Banker’s Algorithm maintains Need = Max - Allocation and grants a request only when a safe execution sequence exists for all remaining processes.',
+        ],
+        explanatoryWordingNotes: [],
+        keyPoints: [
+          'Breaking any one Coffman condition prevents deadlock.',
+          'Safe states guarantee a deadlock-free completion sequence, whereas unsafe states merely permit deadlock.',
+        ],
+        definitions: [
+          {
+            term: 'Safe State',
+            definition: 'A system allocation state for which at least one execution sequence allows every process to acquire its remaining maximum resources and terminate.',
+            pageNumbers: [19],
+            sourceSupported: true,
+          },
+        ],
+        formulas: [
+          {
+            name: 'Remaining Resource Need Matrix',
+            expression: 'Need[i][j] = Max[i][j] - Allocation[i][j]',
+            meaning: 'Computes remaining instances of resource type j that process i may still request.',
+            pageNumbers: [19],
+            preservedFromSource: true,
+          },
+        ],
+        processes: [],
+        comparisons: [],
+        examples: [],
+        sourceEvidenceExcerpts: [
+          'Coffman et al. showed that four conditions must hold simultaneously for deadlock: Mutual Exclusion, Hold and Wait, No Preemption, and Circular Wait.',
+          'Banker’s Algorithm tests each allocation request by checking whether a safe execution sequence exists across all remaining process claims.',
+        ],
+        evidenceVerifiedAgainstPages: true,
+      },
+    ],
+    metadata: {
+      model: 'gemini-4-hydrogen',
+      format: 'chapter_by_chapter',
+      length: 'medium',
+      targetSectionId: 'all',
+      stagesCompleted: [
+        'document_analysis',
+        'section_summarisation',
+        'consolidation',
+        'final_validation',
+      ],
+      sectionsDetected: 2,
+      sectionsProcessed: 2,
+      sectionsOmitted: 0,
+      omittedSectionTitles: [],
+      formulaPreservation: {
+        sourceFormulasDetected: 2,
+        preservedCount: 2,
+        missingExpressions: [],
+        warnings: [],
+      },
+      warnings: [],
+      inputTokens: 4280,
+      outputTokens: 1620,
+      estimatedCostUsd: 0.005334,
+      durationMs: 3120,
+    },
   },
 ];

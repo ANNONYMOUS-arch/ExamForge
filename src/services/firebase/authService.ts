@@ -14,8 +14,8 @@ export interface LoginPayload {
 
 /**
  * Firebase Authentication adapter structure.
- * Phase 1 validates form inputs cleanly and reports integration readiness honestly
- * instead of simulating fake account registration or fake session persistence.
+ * Validates form inputs cleanly and reports integration readiness honestly
+ * while Public Beta runs in temporary session-only workspace mode.
  */
 export const firebaseAuthService = {
   isConnected(): boolean {
@@ -28,7 +28,7 @@ export const firebaseAuthService = {
         connected: false,
         code: 'FIREBASE_NOT_CONNECTED',
         message:
-          'Firebase Authentication is not connected yet. Your form passed validation; account creation will activate once Firebase Auth is provisioned in Phase 2.',
+          'Firebase Authentication is not activated for this Public Beta yet. Your details passed validation; use "Open Beta Workspace" to upload PDFs, generate questions, and create summaries in your browser session.',
       };
     }
 
@@ -36,7 +36,7 @@ export const firebaseAuthService = {
       connected: false,
       code: 'FIREBASE_NOT_CONNECTED',
       message:
-        'Firebase client configuration detected, and the live SDK handshake will be enabled in Phase 2.',
+        'Firebase client configuration detected, and cloud account sync will activate in an upcoming release. Use "Open Beta Workspace" for session-only access today.',
     };
   },
 
@@ -46,7 +46,7 @@ export const firebaseAuthService = {
         connected: false,
         code: 'FIREBASE_NOT_CONNECTED',
         message:
-          'Firebase Authentication is not connected yet. Use "Explore Demo Workspace" below to inspect the Student Dashboard with clearly labelled demonstration data.',
+          'Firebase Authentication is not activated for this Public Beta yet. Use "Open Beta Workspace" below to work with real PDF uploads, exam generation, and clearly labelled sample sets.',
       };
     }
 
@@ -54,7 +54,7 @@ export const firebaseAuthService = {
       connected: false,
       code: 'FIREBASE_NOT_CONNECTED',
       message:
-        'Firebase client configuration detected, and live sign-in will be enabled in Phase 2.',
+        'Firebase client configuration detected, and cloud sign-in will activate in an upcoming release.',
     };
   },
 
@@ -63,7 +63,7 @@ export const firebaseAuthService = {
       connected: false,
       code: 'FIREBASE_NOT_CONNECTED',
       message:
-        'Password recovery emails require live Firebase Authentication. The recovery request flow is prepared for Phase 2 connection.',
+        'Password recovery emails require live Firebase Authentication, which is not activated during this Public Beta.',
     };
   },
 };

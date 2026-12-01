@@ -90,7 +90,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
               setErrors((prev) => ({ ...prev, fullName: undefined }));
             }}
             placeholder="e.g. Amina Bello"
-            className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400"
+            className="mt-1.5 min-h-11 sm:min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400"
           />
           {errors.fullName && (
             <p role="alert" className="mt-1 text-xs text-red-600 dark:text-red-400">
@@ -116,7 +116,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
               setErrors((prev) => ({ ...prev, universityEmail: undefined }));
             }}
             placeholder="student@university.edu"
-            className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400"
+            className="mt-1.5 min-h-11 sm:min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400"
           />
           {errors.universityEmail && (
             <p role="alert" className="mt-1 text-xs text-red-600 dark:text-red-400">
@@ -143,7 +143,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
                 setErrors((prev) => ({ ...prev, password: undefined }));
               }}
               placeholder="8+ chars, letters & digits"
-              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400"
+              className="mt-1.5 min-h-11 sm:min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400"
             />
             {errors.password && (
               <p role="alert" className="mt-1 text-xs text-red-600 dark:text-red-400">
@@ -169,7 +169,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
                 setErrors((prev) => ({ ...prev, confirmPassword: undefined }));
               }}
               placeholder="Re-enter password"
-              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400"
+              className="mt-1.5 min-h-11 sm:min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400"
             />
             {errors.confirmPassword && (
               <p role="alert" className="mt-1 text-xs text-red-600 dark:text-red-400">
@@ -184,7 +184,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
             role="status"
             className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
           >
-            <p className="font-medium">Registration Requires Firebase Setup (Phase 2)</p>
+            <p className="font-medium">Cloud Accounts Not Active Yet (Public Beta)</p>
             <p className="mt-1 text-xs leading-relaxed">{authResponse.message}</p>
           </div>
         )}

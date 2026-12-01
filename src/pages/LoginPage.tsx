@@ -74,7 +74,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               setErrors((prev) => ({ ...prev, email: undefined }));
             }}
             placeholder="student@university.edu"
-            className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400"
+            className="mt-1.5 min-h-11 sm:min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400"
           />
           {errors.email && (
             <p role="alert" className="mt-1 text-xs text-red-600 dark:text-red-400">
@@ -94,7 +94,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             <button
               type="button"
               onClick={() => onNavigate('/forgot-password')}
-              className="text-xs font-medium text-blue-700 hover:underline dark:text-blue-400"
+              className="inline-flex min-h-9 items-center text-xs font-medium text-blue-700 hover:underline dark:text-blue-400"
             >
               Forgot password?
             </button>
@@ -109,7 +109,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               setErrors((prev) => ({ ...prev, password: undefined }));
             }}
             placeholder="Minimum 8 characters"
-            className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400"
+            className="mt-1.5 min-h-11 sm:min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400"
           />
           {errors.password && (
             <p role="alert" className="mt-1 text-xs text-red-600 dark:text-red-400">
@@ -123,7 +123,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             role="status"
             className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
           >
-            <p className="font-medium">Firebase Authentication Not Connected (Phase 1)</p>
+            <p className="font-medium">Firebase Authentication Not Connected (Public Beta)</p>
             <p className="mt-1 text-xs leading-relaxed">{authResponse.message}</p>
           </div>
         )}

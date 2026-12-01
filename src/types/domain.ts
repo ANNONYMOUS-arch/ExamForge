@@ -8,6 +8,7 @@ export type AppRoute =
   | '/dashboard'
   | '/documents'
   | '/library'
+  | '/summaries'
   | '/settings';
 
 export type ProcessingStatus =
@@ -436,13 +437,199 @@ export interface VerificationResponse {
   };
 }
 
+export type SummaryFormat =
+  | 'quick'
+  | 'detailed'
+  | 'chapter_by_chapter'
+  | 'revision_notes'
+  | 'simplified';
+
+export type SummaryLength = 'short' | 'medium' | 'detailed';
+
+export type SummarySectionProcessingStatus =
+  | 'completed'
+  | 'partial'
+  | 'insufficient_content'
+  | 'omitted'
+  | 'failed';
+
+export interface SummarySectionDescriptor {
+  sectionId: string;
+  index: number;
+  title: string;
+  detectedHeading?: string;
+  startPage: number;
+  endPage: number;
+  pageNumbers: number[];
+  characterCount: number;
+  isThinContent: boolean;
+}
+
+export interface SummaryGenerationConfig {
+  format: SummaryFormat;
+  length: SummaryLength;
+  targetSectionId: 'all' | string;
+  includeDefinitions: boolean;
+  includeFormulas: boolean;
+  includeExamples: boolean;
+  includeRevisionPoints: boolean;
+}
+
+export interface SummaryDefinitionItem {
+  term: string;
+  definition: string;
+  pageNumbers: number[];
+  sourceSupported: boolean;
+}
+
+export interface SummaryFormulaItem {
+  name: string;
+  expression: string;
+  meaning: string;
+  pageNumbers: number[];
+  preservedFromSource: boolean;
+}
+
+export interface SummaryProcessItem {
+  title: string;
+  steps: string[];
+  pageNumbers: number[];
+}
+
+export interface SummaryComparisonItem {
+  topic: string;
+  comparisonSummary: string;
+  pageNumbers: number[];
+}
+
+export interface SummaryExampleItem {
+  title: string;
+  description: string;
+  isIllustrative: boolean;
+  pageNumbers: number[];
+}
+
+export interface SummarySectionOutput {
+  sectionId: string;
+  index: number;
+  originalHeading: string;
+  sourceDocumentName: string;
+  pageNumbers: number[];
+  processingStatus: SummarySectionProcessingStatus;
+  statusNote?: string;
+  sectionOverview: string;
+  importantExplanations: string[];
+  explanatoryWordingNotes: string[];
+  keyPoints: string[];
+  definitions: SummaryDefinitionItem[];
+  formulas: SummaryFormulaItem[];
+  processes: SummaryProcessItem[];
+  comparisons: SummaryComparisonItem[];
+  examples: SummaryExampleItem[];
+  sourceEvidenceExcerpts: string[];
+  evidenceVerifiedAgainstPages: boolean;
+}
+
+export interface SummaryConsolidationOutput {
+  mainSubject: string;
+  overview: string;
+  centralIdeas: string[];
+  conceptRelationships: string[];
+  majorConclusions: string[];
+  revisionPoints: string[];
+}
+
+export interface SummaryFormulaPreservationReport {
+  sourceFormulasDetected: number;
+  preservedCount: number;
+  missingExpressions: string[];
+  warnings: string[];
+}
+
+export interface SummaryGenerationMetadata {
+  model: string;
+  format: SummaryFormat;
+  length: SummaryLength;
+  targetSectionId: 'all' | string;
+  stagesCompleted: Array<'document_analysis' | 'section_summarisation' | 'consolidation' | 'final_validation'>;
+  sectionsDetected: number;
+  sectionsProcessed: number;
+  sectionsOmitted: number;
+  omittedSectionTitles: string[];
+  omissionReason?: string;
+  formulaPreservation: SummaryFormulaPreservationReport;
+  warnings: string[];
+  inputTokens: number;
+  outputTokens: number;
+  estimatedCostUsd: number;
+  durationMs: number;
+}
+
+export interface SummaryRecord {
+  id: string;
+  ownerId: string;
+  title: string;
+  documentId: string;
+  sourceDocumentName: string;
+  sourceFileName?: string;
+  courseCode: string;
+  courseName: string;
+  format: SummaryFormat;
+  length: SummaryLength;
+  createdAt: string;
+  isDemonstrationData: boolean;
+  persistenceStatus: PersistenceStatus;
+  overallStatus: 'completed' | 'partial' | 'failed';
+  consolidation: SummaryConsolidationOutput;
+  sections: SummarySectionOutput[];
+  metadata: SummaryGenerationMetadata;
+}
+
+export interface SummaryGenerationRequestPayload {
+  userId: string;
+  documentId: string;
+  documentTitle: string;
+  sourceFileName?: string;
+  courseCode: string;
+  courseName: string;
+  pages: ExtractedPdfPage[];
+  config: SummaryGenerationConfig;
+}
+
+export interface SummaryGenerationResponse {
+  summary: SummaryRecord;
+  metadata: SummaryGenerationMetadata;
+  usage: {
+    sessionSummariesUsed: number;
+    maxMonthlySummaries: number;
+    remainingMonthlySummaries: number;
+    sessionSpendUsd: number;
+    globalMonthlyCeilingUsd: number;
+    usageTrackingConnected: boolean;
+  };
+}
+
+export interface SummaryPipelineProgressEvent {
+  stage:
+    | 'document_analysis'
+    | 'section_summarisation'
+    | 'consolidation'
+    | 'final_validation'
+    | 'completed';
+  stepNumber: 1 | 2 | 3 | 4 | 5;
+  message: string;
+  sectionsCompleted: number;
+  totalSections: number;
+  elapsedMs: number;
+}
+
 export interface ActivityEntry {
   id: string;
   action: string;
   target: string;
   courseCode: string;
   timestamp: string;
-  kind: 'upload' | 'obj' | 'theory' | 'verify' | 'export';
+  kind: 'upload' | 'obj' | 'theory' | 'verify' | 'summary' | 'export';
 }
 
 export interface FreeUsageLimits {
@@ -451,6 +638,9 @@ export interface FreeUsageLimits {
   maxMonthlyPdfUploads: number;
   maxMonthlyGenerations: number;
   maxMonthlyVerifications: number;
+  maxMonthlySummaries: number;
+  maxSummarySections: number;
+  maxSummaryOutputTokens: number;
   maxUploadFileSizeBytes: number;
   maxObjQuestionsPerGeneration: number;
   maxTheoryQuestionsPerGeneration: number;
@@ -501,6 +691,27 @@ export interface BackendHealthStatus {
   geminiConfigured: boolean;
   geminiModel?: string;
   firebaseAdminConfigured: boolean;
+  persistenceMode?: 'session_only' | 'firebase_ready';
   usageTrackingConnected: boolean;
   timestamp: string;
+}
+
+export interface ServerUsageStatusResponse {
+  monthKey: string;
+  authMode: 'firebase_bearer' | 'signed_anon_cookie' | 'ip_bound_anon';
+  isAuthenticated: boolean;
+  persistenceMode: 'session_only' | 'firebase_ready';
+  firebaseConfigured: boolean;
+  usageTrackingConnected: boolean;
+  limits: FreeUsageLimits;
+  spendingPolicy: GlobalSpendingPolicy;
+  usage: {
+    generationsUsed: number;
+    generationsRemaining: number;
+    verificationsUsed: number;
+    verificationsRemaining: number;
+    summariesUsed: number;
+    summariesRemaining: number;
+    spendUsd: number;
+  };
 }

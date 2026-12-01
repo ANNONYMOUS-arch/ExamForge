@@ -7,6 +7,15 @@ import type {
   ProcessedSectionSummary,
   QuestionSet,
   QuestionVerificationRecord,
+  SummaryConsolidationOutput,
+  SummaryFormat,
+  SummaryGenerationMetadata,
+  SummaryGenerationResponse,
+  SummaryLength,
+  SummaryPipelineProgressEvent,
+  SummaryRecord,
+  SummarySectionDescriptor,
+  SummarySectionOutput,
   TheoryGenerationMetadata,
   TheoryGenerationRequestPayload,
   TheoryQuestion,
@@ -14,6 +23,7 @@ import type {
   VerificationRequestPayload,
   VerificationResponse,
 } from '../../src/types/domain';
+import { formatSummaryFormatLabel } from '../../src/utils/summaryStructure';
 import {
   getActiveUsageLimits,
   getGlobalSpendingPolicy,
@@ -22,10 +32,12 @@ import {
 } from '../config/usageLimits';
 import {
   calculateMaxOutputTokens,
+  calculateSummaryMaxOutputTokens,
   calculateTheoryMaxOutputTokens,
   calculateVerificationMaxOutputTokens,
   estimateGeminiCostUsd,
   estimateProjectedRequestCostUsd,
+  estimateProjectedSummaryCostUsd,
   estimateProjectedTheoryRequestCostUsd,
   estimateProjectedVerificationCostUsd,
   estimateTokenCount,
@@ -53,12 +65,61 @@ import {
   validateVerificationRequest,
   type VerificationBatch,
 } from './verificationValidation';
+import {
+  analyzeDocumentStructureForSummary,
+  buildDeterministicFallbackConsolidation,
+  validateAndFinalizeSummary,
+  validateAndNormalizeConsolidationPayload,
+  validateAndNormalizeSectionSummaryPayload,
+  validateSummaryGenerationRequest,
+} from './summaryValidation';
+import {
+  executeWithGeminiRetry,
+  extractUpstreamErrorInfo,
+  type GeminiDiagnosticLogger,
+} from './geminiResilience';
 
 export const DEFAULT_EXAM_GENERATION_MODEL = 'gemini-4-hydrogen';
+
+export const ALLOWED_FREE_TIER_MODELS: ReadonlySet<string> = new Set([
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+  'gemini-3.1-flash-lite',
+]);
 
 export function getConfiguredGeminiModel(): string {
   const configured = process.env.EXAMFORGE_GEMINI_MODEL?.trim();
   return configured && configured.length > 0 ? configured : DEFAULT_EXAM_GENERATION_MODEL;
+}
+
+/**
+ * Resolves the Gemini model for a request without ever silently switching models.
+ * If an explicit `requestedModel` override is supplied, it must be an explicitly
+ * allowlisted free-tier text model; otherwise the configured server model is used.
+ */
+export function resolveServerGeminiModel(requestedModel?: unknown): string {
+  if (requestedModel === undefined || requestedModel === null) {
+    return getConfiguredGeminiModel();
+  }
+  if (typeof requestedModel !== 'string') {
+    throw new GeminiServiceError(
+      'VALIDATION_ERROR',
+      'Optional model parameter must be a valid model identifier string.',
+      400,
+    );
+  }
+  const trimmed = requestedModel.trim();
+  if (!trimmed) {
+    return getConfiguredGeminiModel();
+  }
+  if (!ALLOWED_FREE_TIER_MODELS.has(trimmed)) {
+    throw new GeminiServiceError(
+      'VALIDATION_ERROR',
+      `Model "${trimmed}" is not permitted. Only configured or free-tier allowlisted models (${Array.from(ALLOWED_FREE_TIER_MODELS).join(', ')}) may be selected.`,
+      400,
+    );
+  }
+  return trimmed;
 }
 
 export function isGeminiConfigured(): boolean {
@@ -105,6 +166,97 @@ export function createGeminiClient(): GoogleGenAI {
       },
     },
   });
+}
+
+export interface GeminiModelInfoSummary {
+  id: string;
+  name: string;
+  displayName?: string;
+  supportedActions: string[];
+  inputTokenLimit?: number;
+  outputTokenLimit?: number;
+}
+
+export interface GeminiModelCheckEntry {
+  modelId: string;
+  accessible: boolean;
+  name?: string;
+  displayName?: string;
+  supportedActions?: string[];
+  statusCode?: number;
+  error?: string;
+}
+
+export interface GeminiModelInspectionResult {
+  apiKeyConfigured: boolean;
+  configuredModel: string;
+  recommendedDefaultModel: string;
+  listedModels: GeminiModelInfoSummary[];
+  modelChecks: GeminiModelCheckEntry[];
+  listError?: string;
+}
+
+export async function inspectGeminiModels(): Promise<GeminiModelInspectionResult> {
+  const configuredModel = getConfiguredGeminiModel();
+  const client = createGeminiClient();
+  const candidates = Array.from(
+    new Set([configuredModel, DEFAULT_EXAM_GENERATION_MODEL, 'gemini-3.1-flash-lite']),
+  );
+
+  const listedModels: GeminiModelInfoSummary[] = [];
+  let listError: string | undefined;
+
+  try {
+    const pager = await client.models.list({ config: { pageSize: 50 } });
+    for await (const model of pager) {
+      const rawName = model.name ?? '';
+      const id = rawName.startsWith('models/') ? rawName.slice('models/'.length) : rawName;
+      listedModels.push({
+        id,
+        name: rawName,
+        displayName: model.displayName,
+        supportedActions: Array.isArray(model.supportedActions) ? model.supportedActions : [],
+        inputTokenLimit: model.inputTokenLimit,
+        outputTokenLimit: model.outputTokenLimit,
+      });
+      if (listedModels.length >= 100) break;
+    }
+  } catch (err) {
+    const info = extractUpstreamErrorInfo(err);
+    listError = info.readableMessage;
+  }
+
+  const modelChecks = await Promise.all(
+    candidates.map(async (modelId): Promise<GeminiModelCheckEntry> => {
+      try {
+        const info = await client.models.get({ model: modelId });
+        return {
+          modelId,
+          accessible: true,
+          name: info.name,
+          displayName: info.displayName,
+          supportedActions: Array.isArray(info.supportedActions) ? info.supportedActions : [],
+        };
+      } catch (err) {
+        const info = extractUpstreamErrorInfo(err);
+        return {
+          modelId,
+          accessible: false,
+          statusCode: info.statusCode,
+          error: info.readableMessage,
+        };
+      }
+    }),
+  );
+
+  return {
+    apiKeyConfigured: isGeminiConfigured(),
+    configuredModel,
+    recommendedDefaultModel: DEFAULT_EXAM_GENERATION_MODEL,
+    listedModels,
+    modelChecks,
+    ...(listError ? { listError } : {}),
+  };
 }
 
 export const OBJ_GENERATION_RESPONSE_SCHEMA = {
@@ -237,6 +389,7 @@ export interface GeminiChunkCallParams {
   systemInstruction: string;
   contents: string;
   maxOutputTokens: number;
+  signal?: AbortSignal;
 }
 
 export interface GeminiChunkCallOutput {
@@ -250,13 +403,35 @@ export type GeminiChunkInvoker = (
 ) => Promise<GeminiChunkCallOutput>;
 
 export interface GenerateObjExamOptions {
+  verifiedUserId?: string;
   model?: string;
   timeoutMs?: number;
+  overallTimeoutMs?: number;
+  interCallDelayMs?: number;
   maxChunkChars?: number;
   limits?: ServerUsageLimits;
   spendingPolicy?: ServerSpendingPolicy;
   usageLedger?: SessionUsageLedger;
   invoker?: GeminiChunkInvoker;
+  inFlightLocks?: Set<string>;
+  maxRetries?: number;
+  retryBaseDelayMs?: number;
+  retryMaxDelayMs?: number;
+  onDiagnostic?: GeminiDiagnosticLogger;
+  nowProvider?: () => Date;
+}
+
+const activeObjLocks = new Set<string>();
+const activeTheoryLocks = new Set<string>();
+
+function applyVerifiedUserId(rawBody: unknown, verifiedUserId?: string): unknown {
+  if (!verifiedUserId || !rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    return rawBody;
+  }
+  return {
+    ...(rawBody as Record<string, unknown>),
+    userId: verifiedUserId,
+  };
 }
 
 export interface GenerateObjExamResult {
@@ -332,7 +507,7 @@ function buildChunkPrompt(
 
 function createDefaultGeminiInvoker(responseSchema: unknown = OBJ_GENERATION_RESPONSE_SCHEMA): GeminiChunkInvoker {
   const client = createGeminiClient();
-  return async ({ model, systemInstruction, contents, maxOutputTokens }) => {
+  return async ({ model, systemInstruction, contents, maxOutputTokens, signal }) => {
     const response = await client.models.generateContent({
       model,
       contents,
@@ -341,6 +516,7 @@ function createDefaultGeminiInvoker(responseSchema: unknown = OBJ_GENERATION_RES
         responseMimeType: 'application/json',
         responseSchema,
         maxOutputTokens,
+        ...(signal ? { abortSignal: signal } : {}),
       },
     });
 
@@ -358,35 +534,18 @@ function createDefaultGeminiInvoker(responseSchema: unknown = OBJ_GENERATION_RES
   };
 }
 
-async function runWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeoutPromise = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => {
-      reject(
-        new GeminiServiceError(
-          'TIMEOUT',
-          `Gemini exam generation timed out after ${Math.round(timeoutMs / 1000)}s. Try selecting a shorter document or fewer questions.`,
-          504,
-        ),
-      );
-    }, timeoutMs);
-  });
-
-  try {
-    return await Promise.race([promise, timeoutPromise]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
 function classifyUpstreamGeminiError(error: unknown): GeminiServiceError {
   if (error instanceof GeminiServiceError) return error;
 
-  const message =
-    error instanceof Error ? error.message : 'Unexpected Gemini API communication error.';
-  const lower = message.toLowerCase();
+  const info = extractUpstreamErrorInfo(error);
+  const lower = `${info.readableMessage} ${info.upstreamStatus ?? ''}`.toLowerCase();
 
-  if (lower.includes('429') || lower.includes('rate limit') || lower.includes('quota') || lower.includes('resource_exhausted')) {
+  if (
+    info.statusCode === 429 ||
+    lower.includes('rate limit') ||
+    lower.includes('quota') ||
+    lower.includes('resource_exhausted')
+  ) {
     return new GeminiServiceError(
       'RATE_LIMITED',
       'Gemini API rate limit or quota reached. Please wait briefly and try again.',
@@ -394,15 +553,27 @@ function classifyUpstreamGeminiError(error: unknown): GeminiServiceError {
     );
   }
 
-  if (lower.includes('timeout') || lower.includes('timed out') || lower.includes('aborted')) {
+  if (
+    info.statusCode === 504 ||
+    (error && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'TIMEOUT') ||
+    lower.includes('timeout') ||
+    lower.includes('timed out') ||
+    lower.includes('aborted')
+  ) {
     return new GeminiServiceError(
       'TIMEOUT',
-      'The Gemini request timed out before completing. Please retry.',
+      'The Gemini request timed out before completing. Please retry or try a shorter section.',
       504,
     );
   }
 
-  if (lower.includes('api key') || lower.includes('401') || lower.includes('403') || lower.includes('permission')) {
+  if (
+    info.statusCode === 401 ||
+    info.statusCode === 403 ||
+    lower.includes('api key') ||
+    lower.includes('unauthorized') ||
+    lower.includes('permission')
+  ) {
     return new GeminiServiceError(
       'API_ERROR',
       'Server Gemini API credentials were rejected. Verify GEMINI_API_KEY configuration.',
@@ -410,9 +581,47 @@ function classifyUpstreamGeminiError(error: unknown): GeminiServiceError {
     );
   }
 
+  if (info.statusCode === 404 || info.upstreamStatus === 'NOT_FOUND') {
+    return new GeminiServiceError(
+      'API_ERROR',
+      `Configured Gemini model was not found or is unavailable on the API endpoint (${info.readableMessage}).`,
+      404,
+    );
+  }
+
+  if (info.statusCode === 400 || info.statusCode === 422 || lower.includes('invalid argument')) {
+    return new GeminiServiceError(
+      'VALIDATION_ERROR',
+      `Gemini rejected the request payload (${info.readableMessage}).`,
+      400,
+    );
+  }
+
+  if (
+    info.statusCode === 503 ||
+    info.upstreamStatus === 'UNAVAILABLE' ||
+    lower.includes('high demand') ||
+    lower.includes('unavailable') ||
+    lower.includes('overloaded')
+  ) {
+    return new GeminiServiceError(
+      'API_ERROR',
+      'The Gemini AI service is temporarily experiencing high demand. Please wait a moment and try again.',
+      503,
+    );
+  }
+
+  if (info.statusCode === 500 || info.statusCode === 502) {
+    return new GeminiServiceError(
+      'API_ERROR',
+      'The Gemini AI service encountered a temporary upstream error. Please retry shortly.',
+      502,
+    );
+  }
+
   return new GeminiServiceError(
     'API_ERROR',
-    `Gemini generation request failed: ${message}`,
+    `Gemini request failed: ${info.readableMessage}`,
     502,
   );
 }
@@ -426,10 +635,22 @@ export async function generateObjQuestionsWithGemini(
   const spendingPolicy = options.spendingPolicy ?? getGlobalSpendingPolicy();
   const ledger = options.usageLedger ?? sessionUsageLedger;
   const model = options.model?.trim() || getConfiguredGeminiModel();
-  const timeoutMs = options.timeoutMs ?? 35_000;
+  const timeoutMs = options.timeoutMs ?? 40_000;
+  const overallTimeoutMs = options.overallTimeoutMs;
+  const deadlineMs =
+    overallTimeoutMs !== undefined
+      ? startedAt + Math.max(50, overallTimeoutMs)
+      : options.timeoutMs === undefined
+        ? startedAt + 65_000
+        : undefined;
+  const lockSet = options.inFlightLocks ?? activeObjLocks;
+  const requestId = crypto.randomUUID();
 
-  // 1. Validate request payload
-  const validation = validateObjGenerationRequest(rawBody, limits);
+  // 1. Validate request payload (authoritative server userId overrides any client-supplied userId)
+  const validation = validateObjGenerationRequest(
+    applyVerifiedUserId(rawBody, options.verifiedUserId),
+    limits,
+  );
   if (!validation.valid || !validation.normalized) {
     throw new GeminiServiceError(
       'VALIDATION_ERROR',
@@ -439,231 +660,284 @@ export async function generateObjQuestionsWithGemini(
   }
   const payload = validation.normalized;
 
-  // 2. Enforce monthly generation quota per student
-  const monthlyCheck = ledger.checkUserMonthlyGenerationQuota(
-    payload.userId,
-    limits.maxMonthlyGenerations,
-  );
-  if (!monthlyCheck.allowed) {
+  // 2. Prevent duplicate concurrent OBJ generation for the same user + document + config
+  const lockKey = `${payload.userId}:${payload.documentId}:obj:${payload.config.questionCount}:${payload.config.difficulty}:${payload.config.questionStyle}`;
+  if (lockSet.has(lockKey)) {
     throw new GeminiServiceError(
-      'QUOTA_EXCEEDED',
-      monthlyCheck.reason ?? 'Monthly generation quota reached.',
-      429,
+      'DUPLICATE_REQUEST',
+      'Objective question generation is already in progress for this document. Please wait for it to finish.',
+      409,
     );
   }
+  lockSet.add(lockKey);
 
-  // 3. Plan bounded document chunks using existing Phase 2 pages / sectionPlan
-  const chunks = planGenerationChunks(
-    payload.pages,
-    payload.sectionPlan,
-    options.maxChunkChars,
-  );
-  const totalDocChars = chunks.reduce((sum, c) => sum + c.characterCount, 0);
-
-  // 4. Enforce global spending ceiling BEFORE calling Gemini
-  const projectedCostUsd = estimateProjectedRequestCostUsd(
-    totalDocChars,
-    payload.config.questionCount,
-    model,
-  );
-  const spendingCheck = ledger.checkSpendingBeforeRequest(projectedCostUsd, spendingPolicy);
-  if (!spendingCheck.allowed) {
-    throw new GeminiServiceError(
-      'SPENDING_CEILING_REACHED',
-      spendingCheck.reason ?? 'Global monthly spending ceiling reached.',
-      429,
+  try {
+    // 3. Plan bounded document chunks using existing Phase 2 pages / sectionPlan
+    const chunks = planGenerationChunks(
+      payload.pages,
+      payload.sectionPlan,
+      options.maxChunkChars,
     );
-  }
+    const totalDocChars = chunks.reduce((sum, c) => sum + c.characterCount, 0);
 
-  // 5. Prepare invoker (checks GEMINI_API_KEY when using real GoogleGenAI)
-  const invokeChunk = options.invoker ?? createDefaultGeminiInvoker();
-
-  const pageTextByNumber = new Map<number, string>();
-  for (const page of payload.pages) {
-    pageTextByNumber.set(page.pageNumber, page.text);
-  }
-
-  const targetsByChunk = allocateQuestionTargets(chunks, payload.config.questionCount);
-  const systemInstruction = buildSystemInstruction(payload);
-
-  const collectedQuestions: ObjectiveQuestion[] = [];
-  const allTopics = new Set<string>();
-  const sectionsProcessed: ProcessedSectionSummary[] = [];
-
-  let totalInputTokens = 0;
-  let totalOutputTokens = 0;
-  let totalRejectedCount = 0;
-  let chunksProcessedCount = 0;
-
-  for (const chunk of chunks) {
-    if (!chunk.hasExtractableText) {
-      sectionsProcessed.push({
-        chunkIndex: chunk.chunkIndex,
-        startPage: chunk.startPage,
-        endPage: chunk.endPage,
-        pageNumbers: chunk.pageNumbers,
-        status: 'skipped_no_text',
-        questionsAccepted: 0,
-        topicsIdentified: [],
-      });
-      continue;
-    }
-
-    const baseTarget = targetsByChunk.get(chunk.chunkIndex) ?? 0;
-    if (baseTarget <= 0) {
-      continue;
-    }
-
-    // Request a slight +1 buffer when total count <= 10 so strict validation/dedup still meets target cleanly,
-    // while keeping total capped strictly.
-    const requestTarget = Math.min(
-      limits.maxObjQuestionsPerGeneration,
-      baseTarget,
+    // 4. Enforce global spending ceiling BEFORE reserving quota or calling Gemini
+    const projectedCostUsd = estimateProjectedRequestCostUsd(
+      totalDocChars,
+      payload.config.questionCount,
+      model,
     );
-    const contents = buildChunkPrompt(
-      chunk,
-      requestTarget,
-      collectedQuestions.map((q) => q.prompt),
-    );
-    const maxOutputTokens = calculateMaxOutputTokens(requestTarget);
-
-    let chunkOutput: GeminiChunkCallOutput;
-    try {
-      chunkOutput = await runWithTimeout(
-        invokeChunk({
-          model,
-          systemInstruction,
-          contents,
-          maxOutputTokens,
-        }),
-        timeoutMs,
+    const spendingCheck = ledger.checkSpendingBeforeRequest(projectedCostUsd, spendingPolicy);
+    if (!spendingCheck.allowed) {
+      throw new GeminiServiceError(
+        'SPENDING_CEILING_REACHED',
+        spendingCheck.reason ?? 'Global monthly spending ceiling reached.',
+        429,
       );
-    } catch (err) {
-      throw classifyUpstreamGeminiError(err);
     }
 
-    const chunkInputTokens =
-      chunkOutput.inputTokens ?? estimateTokenCount(`${systemInstruction}\n${contents}`);
-    const chunkOutputTokens =
-      chunkOutput.outputTokens ?? estimateTokenCount(chunkOutput.text);
+    // 5. Prepare invoker BEFORE reserving quota so missing API keys fail cleanly without consuming quota
+    const invokeChunk = options.invoker ?? createDefaultGeminiInvoker();
 
-    totalInputTokens += chunkInputTokens;
-    totalOutputTokens += chunkOutputTokens;
-    chunksProcessedCount += 1;
-
-    let validatedChunk;
-    try {
-      validatedChunk = validateAndNormalizeModelPayload({
-        rawText: chunkOutput.text,
-        chunkPageNumbers: chunk.pageNumbers,
-        pageTextByNumber,
-        documentId: payload.documentId,
-        documentTitle: payload.documentTitle,
-        idPrefix: `gen-${Date.now()}-c${chunk.chunkIndex}`,
-      });
-    } catch (parseErr) {
-      const msg =
-        parseErr instanceof Error
-          ? parseErr.message
-          : 'Malformed Gemini response structure.';
-      throw new GeminiServiceError('INVALID_RESPONSE', msg, 502);
-    }
-
-    totalRejectedCount += validatedChunk.rejectedCount;
-    for (const topic of validatedChunk.topics) {
-      allTopics.add(topic);
-    }
-    collectedQuestions.push(...validatedChunk.accepted);
-
-    sectionsProcessed.push({
-      chunkIndex: chunk.chunkIndex,
-      startPage: chunk.startPage,
-      endPage: chunk.endPage,
-      pageNumbers: chunk.pageNumbers,
-      status: 'processed',
-      questionsAccepted: validatedChunk.accepted.length,
-      topicsIdentified: validatedChunk.topics,
-    });
-  }
-
-  // 6. Deduplicate across chunks and trim to requested count
-  const dedupResult = deduplicateObjectiveQuestions(collectedQuestions);
-  const finalQuestions = dedupResult.unique.slice(0, payload.config.questionCount);
-
-  if (finalQuestions.length === 0) {
-    throw new GeminiServiceError(
-      'INVALID_RESPONSE',
-      'No valid, page-grounded objective questions could be verified from the model output. Please retry or check that your PDF contains clear explanatory text.',
-      502,
+    // 6. Atomically reserve monthly generation quota slot (released on any failure)
+    const reservationResult = ledger.reserveQuota(
+      'generation',
+      payload.userId,
+      limits.maxMonthlyGenerations,
+      options.nowProvider?.(),
     );
+    if (!reservationResult.allowed) {
+      throw new GeminiServiceError(
+        'QUOTA_EXCEEDED',
+        reservationResult.reason,
+        429,
+      );
+    }
+    const reservation = reservationResult.reservation;
+
+    try {
+      const pageTextByNumber = new Map<number, string>();
+      for (const page of payload.pages) {
+        pageTextByNumber.set(page.pageNumber, page.text);
+      }
+
+      const targetsByChunk = allocateQuestionTargets(chunks, payload.config.questionCount);
+      const systemInstruction = buildSystemInstruction(payload);
+
+      const collectedQuestions: ObjectiveQuestion[] = [];
+      const allTopics = new Set<string>();
+      const sectionsProcessed: ProcessedSectionSummary[] = [];
+
+      let totalInputTokens = 0;
+      let totalOutputTokens = 0;
+      let totalRejectedCount = 0;
+      let chunksProcessedCount = 0;
+
+      const interCallDelayMs =
+        options.interCallDelayMs ?? (options.invoker ? 0 : 250);
+
+      for (const chunk of chunks) {
+        if (!chunk.hasExtractableText) {
+          sectionsProcessed.push({
+            chunkIndex: chunk.chunkIndex,
+            startPage: chunk.startPage,
+            endPage: chunk.endPage,
+            pageNumbers: chunk.pageNumbers,
+            status: 'skipped_no_text',
+            questionsAccepted: 0,
+            topicsIdentified: [],
+          });
+          continue;
+        }
+
+        const baseTarget = targetsByChunk.get(chunk.chunkIndex) ?? 0;
+        if (baseTarget <= 0) {
+          continue;
+        }
+
+        if (deadlineMs !== undefined && Date.now() >= deadlineMs - 50) {
+          throw new GeminiServiceError(
+            'TIMEOUT',
+            'Objective question generation exceeded the overall request deadline. Please retry or select fewer questions.',
+            504,
+          );
+        }
+
+        if (
+          chunksProcessedCount > 0 &&
+          interCallDelayMs > 0 &&
+          (deadlineMs === undefined || deadlineMs - Date.now() > interCallDelayMs + 4_000)
+        ) {
+          await new Promise((resolve) => setTimeout(resolve, interCallDelayMs));
+        }
+
+        const requestTarget = Math.min(
+          limits.maxObjQuestionsPerGeneration,
+          baseTarget,
+        );
+        const contents = buildChunkPrompt(
+          chunk,
+          requestTarget,
+          collectedQuestions.map((q) => q.prompt),
+        );
+        const maxOutputTokens = calculateMaxOutputTokens(requestTarget);
+
+        let chunkOutput: GeminiChunkCallOutput;
+        try {
+          const retried = await executeWithGeminiRetry(
+            ({ signal }) =>
+              invokeChunk({
+                model,
+                systemInstruction,
+                contents,
+                maxOutputTokens,
+                signal,
+              }),
+            {
+              maxRetries: options.maxRetries,
+              baseDelayMs: options.retryBaseDelayMs,
+              maxDelayMs: options.retryMaxDelayMs,
+              timeoutMs,
+              deadlineMs,
+              requestId,
+              operation: 'obj',
+              model,
+              userId: payload.userId,
+              onDiagnostic: options.onDiagnostic,
+            },
+          );
+          chunkOutput = retried.result;
+        } catch (err) {
+          throw classifyUpstreamGeminiError(err);
+        }
+
+        const chunkInputTokens =
+          chunkOutput.inputTokens ?? estimateTokenCount(`${systemInstruction}\n${contents}`);
+        const chunkOutputTokens =
+          chunkOutput.outputTokens ?? estimateTokenCount(chunkOutput.text);
+
+        totalInputTokens += chunkInputTokens;
+        totalOutputTokens += chunkOutputTokens;
+        chunksProcessedCount += 1;
+
+        let validatedChunk;
+        try {
+          validatedChunk = validateAndNormalizeModelPayload({
+            rawText: chunkOutput.text,
+            chunkPageNumbers: chunk.pageNumbers,
+            pageTextByNumber,
+            documentId: payload.documentId,
+            documentTitle: payload.documentTitle,
+            idPrefix: `gen-${Date.now()}-c${chunk.chunkIndex}`,
+          });
+        } catch (parseErr) {
+          const msg =
+            parseErr instanceof Error
+              ? parseErr.message
+              : 'Malformed Gemini response structure.';
+          throw new GeminiServiceError('INVALID_RESPONSE', msg, 502);
+        }
+
+        totalRejectedCount += validatedChunk.rejectedCount;
+        for (const topic of validatedChunk.topics) {
+          allTopics.add(topic);
+        }
+        collectedQuestions.push(...validatedChunk.accepted);
+
+        sectionsProcessed.push({
+          chunkIndex: chunk.chunkIndex,
+          startPage: chunk.startPage,
+          endPage: chunk.endPage,
+          pageNumbers: chunk.pageNumbers,
+          status: 'processed',
+          questionsAccepted: validatedChunk.accepted.length,
+          topicsIdentified: validatedChunk.topics,
+        });
+      }
+
+      // 7. Deduplicate across chunks and trim to requested count
+      const dedupResult = deduplicateObjectiveQuestions(collectedQuestions);
+      const finalQuestions = dedupResult.unique.slice(0, payload.config.questionCount);
+
+      if (finalQuestions.length === 0) {
+        throw new GeminiServiceError(
+          'INVALID_RESPONSE',
+          'No valid, page-grounded objective questions could be verified from the model output. Please retry or check that your PDF contains clear explanatory text.',
+          502,
+        );
+      }
+
+      // 8. Commit quota reservation ONLY after verified success
+      ledger.commitReservation(reservation.reservationId, {
+        requestId,
+        model,
+        inputTokens: totalInputTokens,
+        outputTokens: totalOutputTokens,
+      });
+
+      const durationMs = Math.max(1, Date.now() - startedAt);
+      const metadata: ExamGenerationMetadata = {
+        model,
+        difficulty: payload.config.difficulty,
+        questionStyle: payload.config.questionStyle,
+        requestedCount: payload.config.questionCount,
+        generatedCount: finalQuestions.length,
+        chunksPlanned: chunks.length,
+        chunksProcessed: chunksProcessedCount,
+        sectionsProcessed,
+        topicsIdentified: Array.from(allTopics),
+        inputTokens: totalInputTokens,
+        outputTokens: totalOutputTokens,
+        estimatedCostUsd: estimateGeminiCostUsd(model, totalInputTokens, totalOutputTokens),
+        rejectedCount: totalRejectedCount,
+        deduplicatedCount: dedupResult.removedCount,
+        durationMs,
+      };
+
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const questionSet: QuestionSet = {
+        id: `qs-${requestId.slice(0, 8)}`,
+        ownerId: payload.userId,
+        name: `${payload.courseCode} OBJ Practice (${finalQuestions.length}Q · ${payload.config.difficulty})`,
+        documentId: payload.documentId,
+        sourceDocumentName: payload.documentTitle,
+        courseCode: payload.courseCode,
+        courseName: payload.courseName,
+        objCount: finalQuestions.length,
+        theoryCount: 0,
+        dateGenerated: todayIso,
+        isDemonstrationData: false,
+        persistenceStatus: 'session_only',
+        generationMetadata: metadata,
+        objectiveQuestions: finalQuestions,
+        theoryQuestions: [],
+      };
+
+      const sessionGenerationsUsed = ledger.getUserGenerationCount(
+        payload.userId,
+        options.nowProvider?.(),
+      );
+
+      return {
+        questionSet,
+        metadata,
+        usage: {
+          sessionGenerationsUsed,
+          maxMonthlyGenerations: limits.maxMonthlyGenerations,
+          remainingMonthlyGenerations: Math.max(
+            0,
+            limits.maxMonthlyGenerations - sessionGenerationsUsed,
+          ),
+          sessionSpendUsd: ledger.getCurrentMonthSpendUsd(options.nowProvider?.()),
+          globalMonthlyCeilingUsd: spendingPolicy.monthlyCeilingUsd,
+          usageTrackingConnected: false,
+        },
+      };
+    } finally {
+      ledger.releaseReservation(reservation.reservationId);
+    }
+  } finally {
+    lockSet.delete(lockKey);
   }
-
-  // 7. Record consumption in session ledger
-  const requestId = crypto.randomUUID();
-  const consumptionRecord = ledger.recordGenerationSuccess({
-    requestId,
-    userId: payload.userId,
-    model,
-    inputTokens: totalInputTokens,
-    outputTokens: totalOutputTokens,
-  });
-
-  const durationMs = Math.max(1, Date.now() - startedAt);
-  const metadata: ExamGenerationMetadata = {
-    model,
-    difficulty: payload.config.difficulty,
-    questionStyle: payload.config.questionStyle,
-    requestedCount: payload.config.questionCount,
-    generatedCount: finalQuestions.length,
-    chunksPlanned: chunks.length,
-    chunksProcessed: chunksProcessedCount,
-    sectionsProcessed,
-    topicsIdentified: Array.from(allTopics),
-    inputTokens: totalInputTokens,
-    outputTokens: totalOutputTokens,
-    estimatedCostUsd: estimateGeminiCostUsd(model, totalInputTokens, totalOutputTokens),
-    rejectedCount: totalRejectedCount,
-    deduplicatedCount: dedupResult.removedCount,
-    durationMs,
-  };
-
-  const todayIso = new Date().toISOString().slice(0, 10);
-  const questionSet: QuestionSet = {
-    id: `qs-${requestId.slice(0, 8)}`,
-    ownerId: payload.userId,
-    name: `${payload.courseCode} OBJ Practice (${finalQuestions.length}Q · ${payload.config.difficulty})`,
-    documentId: payload.documentId,
-    sourceDocumentName: payload.documentTitle,
-    courseCode: payload.courseCode,
-    courseName: payload.courseName,
-    objCount: finalQuestions.length,
-    theoryCount: 0,
-    dateGenerated: todayIso,
-    isDemonstrationData: false,
-    persistenceStatus: 'session_only',
-    generationMetadata: metadata,
-    objectiveQuestions: finalQuestions,
-    theoryQuestions: [],
-  };
-
-  const sessionGenerationsUsed = ledger.getUserGenerationCount(payload.userId);
-  void consumptionRecord;
-
-  return {
-    questionSet,
-    metadata,
-    usage: {
-      sessionGenerationsUsed,
-      maxMonthlyGenerations: limits.maxMonthlyGenerations,
-      remainingMonthlyGenerations: Math.max(
-        0,
-        limits.maxMonthlyGenerations - sessionGenerationsUsed,
-      ),
-      sessionSpendUsd: ledger.getCurrentMonthSpendUsd(),
-      globalMonthlyCeilingUsd: spendingPolicy.monthlyCeilingUsd,
-      usageTrackingConnected: false,
-    },
-  };
 }
 
 function formatTheoryTypeLabelForPrompt(format: TheoryGenerationRequestPayload['config']['format']): string {
@@ -759,9 +1033,21 @@ export async function generateTheoryQuestionsWithGemini(
   const ledger = options.usageLedger ?? sessionUsageLedger;
   const model = options.model?.trim() || getConfiguredGeminiModel();
   const timeoutMs = options.timeoutMs ?? 45_000;
+  const overallTimeoutMs = options.overallTimeoutMs;
+  const deadlineMs =
+    overallTimeoutMs !== undefined
+      ? startedAt + Math.max(50, overallTimeoutMs)
+      : options.timeoutMs === undefined
+        ? startedAt + 75_000
+        : undefined;
+  const lockSet = options.inFlightLocks ?? activeTheoryLocks;
+  const requestId = crypto.randomUUID();
 
-  // 1. Validate request payload
-  const validation = validateTheoryGenerationRequest(rawBody, limits);
+  // 1. Validate request payload (authoritative server userId overrides any client-supplied userId)
+  const validation = validateTheoryGenerationRequest(
+    applyVerifiedUserId(rawBody, options.verifiedUserId),
+    limits,
+  );
   if (!validation.valid || !validation.normalized) {
     throw new GeminiServiceError(
       'VALIDATION_ERROR',
@@ -771,282 +1057,342 @@ export async function generateTheoryQuestionsWithGemini(
   }
   const payload = validation.normalized;
 
-  // 2. Enforce monthly generation quota per student
-  const monthlyCheck = ledger.checkUserMonthlyGenerationQuota(
-    payload.userId,
-    limits.maxMonthlyGenerations,
-  );
-  if (!monthlyCheck.allowed) {
+  // 2. Prevent duplicate concurrent Theory generation for the same user + document + config
+  const lockKey = `${payload.userId}:${payload.documentId}:theory:${payload.config.format}:${payload.config.questionCount}:${payload.config.difficulty}`;
+  if (lockSet.has(lockKey)) {
     throw new GeminiServiceError(
-      'QUOTA_EXCEEDED',
-      monthlyCheck.reason ?? 'Monthly generation quota reached.',
-      429,
+      'DUPLICATE_REQUEST',
+      'Theory question generation is already in progress for this document. Please wait for it to finish.',
+      409,
     );
   }
+  lockSet.add(lockKey);
 
-  // 3. Plan bounded document chunks using existing Phase 2 pages / sectionPlan
-  const chunks = planGenerationChunks(
-    payload.pages,
-    payload.sectionPlan,
-    options.maxChunkChars,
-  );
-  const totalDocChars = chunks.reduce((sum, c) => sum + c.characterCount, 0);
-
-  // 4. Enforce global spending ceiling BEFORE calling Gemini
-  const projectedCostUsd = estimateProjectedTheoryRequestCostUsd(
-    totalDocChars,
-    payload.config.questionCount,
-    payload.config.format,
-    model,
-  );
-  const spendingCheck = ledger.checkSpendingBeforeRequest(projectedCostUsd, spendingPolicy);
-  if (!spendingCheck.allowed) {
-    throw new GeminiServiceError(
-      'SPENDING_CEILING_REACHED',
-      spendingCheck.reason ?? 'Global monthly spending ceiling reached.',
-      429,
+  try {
+    // 3. Plan bounded document chunks using existing Phase 2 pages / sectionPlan
+    const chunks = planGenerationChunks(
+      payload.pages,
+      payload.sectionPlan,
+      options.maxChunkChars,
     );
-  }
+    const totalDocChars = chunks.reduce((sum, c) => sum + c.characterCount, 0);
 
-  // 5. Prepare invoker
-  const invokeChunk =
-    options.invoker ?? createDefaultGeminiInvoker(THEORY_GENERATION_RESPONSE_SCHEMA);
-
-  const pageTextByNumber = new Map<number, string>();
-  for (const page of payload.pages) {
-    pageTextByNumber.set(page.pageNumber, page.text);
-  }
-
-  const targetsByChunk = allocateQuestionTargets(chunks, payload.config.questionCount);
-  const systemInstruction = buildTheorySystemInstruction(payload);
-
-  const collectedQuestions: TheoryQuestion[] = [];
-  const allTopics = new Set<string>();
-  const collectedWarnings = new Set<string>();
-  const sectionsProcessed: ProcessedSectionSummary[] = [];
-
-  let totalInputTokens = 0;
-  let totalOutputTokens = 0;
-  let totalRejectedCount = 0;
-  let chunksProcessedCount = 0;
-
-  // Keep per-call batch size bounded (<= 3 theory questions per Gemini call) so long essays/structured answers fit safely inside 8192 output tokens.
-  const MAX_THEORY_PER_CALL = 3;
-
-  for (const chunk of chunks) {
-    if (!chunk.hasExtractableText) {
-      sectionsProcessed.push({
-        chunkIndex: chunk.chunkIndex,
-        startPage: chunk.startPage,
-        endPage: chunk.endPage,
-        pageNumbers: chunk.pageNumbers,
-        status: 'skipped_no_text',
-        questionsAccepted: 0,
-        topicsIdentified: [],
-      });
-      continue;
-    }
-
-    const baseTarget = targetsByChunk.get(chunk.chunkIndex) ?? 0;
-    if (baseTarget <= 0) {
-      continue;
-    }
-
-    let remainingForChunk = Math.min(limits.maxTheoryQuestionsPerGeneration, baseTarget);
-    let chunkAcceptedCount = 0;
-    const chunkTopics = new Set<string>();
-
-    while (remainingForChunk > 0) {
-      const batchTarget = Math.min(MAX_THEORY_PER_CALL, remainingForChunk);
-      remainingForChunk -= batchTarget;
-
-      const contents = buildTheoryChunkPrompt({
-        chunk,
-        targetCount: batchTarget,
-        format: payload.config.format,
-        previouslyCoveredPrompts: collectedQuestions.map((q) => q.prompt),
-        topicFocus: payload.config.topicFocus,
-      });
-      const maxOutputTokens = calculateTheoryMaxOutputTokens(batchTarget, payload.config.format);
-
-      let chunkOutput: GeminiChunkCallOutput;
-      try {
-        chunkOutput = await runWithTimeout(
-          invokeChunk({
-            model,
-            systemInstruction,
-            contents,
-            maxOutputTokens,
-          }),
-          timeoutMs,
-        );
-      } catch (err) {
-        throw classifyUpstreamGeminiError(err);
-      }
-
-      const chunkInputTokens =
-        chunkOutput.inputTokens ?? estimateTokenCount(`${systemInstruction}\n${contents}`);
-      const chunkOutputTokens =
-        chunkOutput.outputTokens ?? estimateTokenCount(chunkOutput.text);
-
-      totalInputTokens += chunkInputTokens;
-      totalOutputTokens += chunkOutputTokens;
-
-      let validatedBatch;
-      try {
-        validatedBatch = validateAndNormalizeTheoryPayload({
-          rawText: chunkOutput.text,
-          chunkPageNumbers: chunk.pageNumbers,
-          pageTextByNumber,
-          documentId: payload.documentId,
-          documentTitle: payload.documentTitle,
-          requestedFormat: payload.config.format,
-          idPrefix: `gen-th-${Date.now()}-c${chunk.chunkIndex}`,
-        });
-      } catch (parseErr) {
-        const msg =
-          parseErr instanceof Error
-            ? parseErr.message
-            : 'Malformed Gemini theory response structure.';
-        throw new GeminiServiceError('INVALID_RESPONSE', msg, 502);
-      }
-
-      totalRejectedCount += validatedBatch.rejectedCount;
-      if (validatedBatch.insufficientContentWarning) {
-        collectedWarnings.add(validatedBatch.insufficientContentWarning);
-      }
-      for (const topic of validatedBatch.topics) {
-        allTopics.add(topic);
-        chunkTopics.add(topic);
-      }
-      collectedQuestions.push(...validatedBatch.accepted);
-      chunkAcceptedCount += validatedBatch.accepted.length;
-    }
-
-    chunksProcessedCount += 1;
-    sectionsProcessed.push({
-      chunkIndex: chunk.chunkIndex,
-      startPage: chunk.startPage,
-      endPage: chunk.endPage,
-      pageNumbers: chunk.pageNumbers,
-      status: 'processed',
-      questionsAccepted: chunkAcceptedCount,
-      topicsIdentified: Array.from(chunkTopics),
-    });
-  }
-
-  // 6. Deduplicate across chunks and trim to requested count
-  const dedupResult = deduplicateTheoryQuestions(collectedQuestions);
-  const finalQuestions = dedupResult.unique.slice(0, payload.config.questionCount);
-
-  if (finalQuestions.length === 0) {
-    const insufficientList = Array.from(collectedWarnings);
-    if (insufficientList.length > 0 && totalRejectedCount === 0) {
+    // 4. Enforce global spending ceiling BEFORE reserving quota or calling Gemini
+    const projectedCostUsd = estimateProjectedTheoryRequestCostUsd(
+      totalDocChars,
+      payload.config.questionCount,
+      payload.config.format,
+      model,
+    );
+    const spendingCheck = ledger.checkSpendingBeforeRequest(projectedCostUsd, spendingPolicy);
+    if (!spendingCheck.allowed) {
       throw new GeminiServiceError(
-        'INSUFFICIENT_SOURCE_CONTENT',
-        insufficientList.join(' '),
-        422,
+        'SPENDING_CEILING_REACHED',
+        spendingCheck.reason ?? 'Global monthly spending ceiling reached.',
+        429,
       );
     }
-    throw new GeminiServiceError(
-      'INVALID_RESPONSE',
-      insufficientList.length > 0
-        ? insufficientList.join(' ')
-        : 'No valid, page-grounded theory questions could be verified from the model output. Please retry or check that your PDF contains sufficient explanatory text.',
-      502,
+
+    // 5. Prepare invoker BEFORE reserving quota
+    const invokeChunk =
+      options.invoker ?? createDefaultGeminiInvoker(THEORY_GENERATION_RESPONSE_SCHEMA);
+
+    // 6. Atomically reserve quota slot (released on any failure)
+    const reservationResult = ledger.reserveQuota(
+      'generation',
+      payload.userId,
+      limits.maxMonthlyGenerations,
+      options.nowProvider?.(),
     );
+    if (!reservationResult.allowed) {
+      throw new GeminiServiceError(
+        'QUOTA_EXCEEDED',
+        reservationResult.reason,
+        429,
+      );
+    }
+    const reservation = reservationResult.reservation;
+
+    try {
+      const pageTextByNumber = new Map<number, string>();
+      for (const page of payload.pages) {
+        pageTextByNumber.set(page.pageNumber, page.text);
+      }
+
+      const targetsByChunk = allocateQuestionTargets(chunks, payload.config.questionCount);
+      const systemInstruction = buildTheorySystemInstruction(payload);
+
+      const collectedQuestions: TheoryQuestion[] = [];
+      const allTopics = new Set<string>();
+      const collectedWarnings = new Set<string>();
+      const sectionsProcessed: ProcessedSectionSummary[] = [];
+
+      let totalInputTokens = 0;
+      let totalOutputTokens = 0;
+      let totalRejectedCount = 0;
+      let chunksProcessedCount = 0;
+
+      const MAX_THEORY_PER_CALL = 3;
+      const interCallDelayMs =
+        options.interCallDelayMs ?? (options.invoker ? 0 : 250);
+      let theoryCallsMade = 0;
+
+      for (const chunk of chunks) {
+        if (!chunk.hasExtractableText) {
+          sectionsProcessed.push({
+            chunkIndex: chunk.chunkIndex,
+            startPage: chunk.startPage,
+            endPage: chunk.endPage,
+            pageNumbers: chunk.pageNumbers,
+            status: 'skipped_no_text',
+            questionsAccepted: 0,
+            topicsIdentified: [],
+          });
+          continue;
+        }
+
+        const baseTarget = targetsByChunk.get(chunk.chunkIndex) ?? 0;
+        if (baseTarget <= 0) {
+          continue;
+        }
+
+        let remainingForChunk = Math.min(limits.maxTheoryQuestionsPerGeneration, baseTarget);
+        let chunkAcceptedCount = 0;
+        const chunkTopics = new Set<string>();
+
+        while (remainingForChunk > 0) {
+          if (deadlineMs !== undefined && Date.now() >= deadlineMs - 50) {
+            throw new GeminiServiceError(
+              'TIMEOUT',
+              'Theory question generation exceeded the overall request deadline. Please retry or select fewer questions.',
+              504,
+            );
+          }
+
+          if (
+            theoryCallsMade > 0 &&
+            interCallDelayMs > 0 &&
+            (deadlineMs === undefined || deadlineMs - Date.now() > interCallDelayMs + 4_000)
+          ) {
+            await new Promise((resolve) => setTimeout(resolve, interCallDelayMs));
+          }
+
+          const batchTarget = Math.min(MAX_THEORY_PER_CALL, remainingForChunk);
+          remainingForChunk -= batchTarget;
+
+          const contents = buildTheoryChunkPrompt({
+            chunk,
+            targetCount: batchTarget,
+            format: payload.config.format,
+            previouslyCoveredPrompts: collectedQuestions.map((q) => q.prompt),
+            topicFocus: payload.config.topicFocus,
+          });
+          const maxOutputTokens = calculateTheoryMaxOutputTokens(
+            batchTarget,
+            payload.config.format,
+          );
+
+          let chunkOutput: GeminiChunkCallOutput;
+          try {
+            theoryCallsMade += 1;
+            const retried = await executeWithGeminiRetry(
+              ({ signal }) =>
+                invokeChunk({
+                  model,
+                  systemInstruction,
+                  contents,
+                  maxOutputTokens,
+                  signal,
+                }),
+              {
+                maxRetries: options.maxRetries,
+                baseDelayMs: options.retryBaseDelayMs,
+                maxDelayMs: options.retryMaxDelayMs,
+                timeoutMs,
+                deadlineMs,
+                requestId,
+                operation: 'theory',
+                model,
+                userId: payload.userId,
+                onDiagnostic: options.onDiagnostic,
+              },
+            );
+            chunkOutput = retried.result;
+          } catch (err) {
+            throw classifyUpstreamGeminiError(err);
+          }
+
+          const chunkInputTokens =
+            chunkOutput.inputTokens ?? estimateTokenCount(`${systemInstruction}\n${contents}`);
+          const chunkOutputTokens =
+            chunkOutput.outputTokens ?? estimateTokenCount(chunkOutput.text);
+
+          totalInputTokens += chunkInputTokens;
+          totalOutputTokens += chunkOutputTokens;
+
+          let validatedBatch;
+          try {
+            validatedBatch = validateAndNormalizeTheoryPayload({
+              rawText: chunkOutput.text,
+              chunkPageNumbers: chunk.pageNumbers,
+              pageTextByNumber,
+              documentId: payload.documentId,
+              documentTitle: payload.documentTitle,
+              requestedFormat: payload.config.format,
+              idPrefix: `gen-th-${Date.now()}-c${chunk.chunkIndex}`,
+            });
+          } catch (parseErr) {
+            const msg =
+              parseErr instanceof Error
+                ? parseErr.message
+                : 'Malformed Gemini theory response structure.';
+            throw new GeminiServiceError('INVALID_RESPONSE', msg, 502);
+          }
+
+          totalRejectedCount += validatedBatch.rejectedCount;
+          if (validatedBatch.insufficientContentWarning) {
+            collectedWarnings.add(validatedBatch.insufficientContentWarning);
+          }
+          for (const topic of validatedBatch.topics) {
+            allTopics.add(topic);
+            chunkTopics.add(topic);
+          }
+          collectedQuestions.push(...validatedBatch.accepted);
+          chunkAcceptedCount += validatedBatch.accepted.length;
+        }
+
+        chunksProcessedCount += 1;
+        sectionsProcessed.push({
+          chunkIndex: chunk.chunkIndex,
+          startPage: chunk.startPage,
+          endPage: chunk.endPage,
+          pageNumbers: chunk.pageNumbers,
+          status: 'processed',
+          questionsAccepted: chunkAcceptedCount,
+          topicsIdentified: Array.from(chunkTopics),
+        });
+      }
+
+      // 7. Deduplicate across chunks and trim to requested count
+      const dedupResult = deduplicateTheoryQuestions(collectedQuestions);
+      const finalQuestions = dedupResult.unique.slice(0, payload.config.questionCount);
+
+      if (finalQuestions.length === 0) {
+        const insufficientList = Array.from(collectedWarnings);
+        if (insufficientList.length > 0 && totalRejectedCount === 0) {
+          throw new GeminiServiceError(
+            'INSUFFICIENT_SOURCE_CONTENT',
+            insufficientList.join(' '),
+            422,
+          );
+        }
+        throw new GeminiServiceError(
+          'INVALID_RESPONSE',
+          insufficientList.length > 0
+            ? insufficientList.join(' ')
+            : 'No valid, page-grounded theory questions could be verified from the model output. Please retry or check that your PDF contains sufficient explanatory text.',
+          502,
+        );
+      }
+
+      const needsReviewCount = finalQuestions.filter(
+        (q) => q.supportStatus === 'needs_review',
+      ).length;
+      if (needsReviewCount > 0) {
+        collectedWarnings.add(
+          `${needsReviewCount} question${needsReviewCount === 1 ? ' is' : 's are'} flagged for source review because the uploaded PDF offers limited depth on part of the prompt.`,
+        );
+      }
+      if (finalQuestions.length < payload.config.questionCount) {
+        collectedWarnings.add(
+          `Generated ${finalQuestions.length} of ${payload.config.questionCount} requested theory questions because source depth or strict validation prevented inventing unsupported items.`,
+        );
+      }
+
+      // 8. Commit reservation ONLY after validated questions succeed
+      ledger.commitReservation(reservation.reservationId, {
+        requestId,
+        model,
+        inputTokens: totalInputTokens,
+        outputTokens: totalOutputTokens,
+      });
+
+      const durationMs = Math.max(1, Date.now() - startedAt);
+      const metadata: TheoryGenerationMetadata = {
+        model,
+        format: payload.config.format,
+        difficulty: payload.config.difficulty,
+        topicFocus: payload.config.topicFocus,
+        marksPerQuestion: payload.config.marksPerQuestion,
+        requestedCount: payload.config.questionCount,
+        generatedCount: finalQuestions.length,
+        chunksPlanned: chunks.length,
+        chunksProcessed: chunksProcessedCount,
+        sectionsProcessed,
+        topicsIdentified: Array.from(allTopics),
+        warnings: Array.from(collectedWarnings),
+        inputTokens: totalInputTokens,
+        outputTokens: totalOutputTokens,
+        estimatedCostUsd: estimateGeminiCostUsd(model, totalInputTokens, totalOutputTokens),
+        rejectedCount: totalRejectedCount,
+        deduplicatedCount: dedupResult.removedCount,
+        durationMs,
+      };
+
+      const formatTag =
+        payload.config.format === 'short_answer'
+          ? 'Short Answer'
+          : payload.config.format === 'structured'
+            ? 'Structured Theory'
+            : payload.config.format === 'essay'
+              ? 'Essay'
+              : 'Mixed Theory';
+
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const questionSet: QuestionSet = {
+        id: `qs-${requestId.slice(0, 8)}`,
+        ownerId: payload.userId,
+        name: `${payload.courseCode} ${formatTag} (${finalQuestions.length}Q · ${payload.config.difficulty})`,
+        documentId: payload.documentId,
+        sourceDocumentName: payload.documentTitle,
+        courseCode: payload.courseCode,
+        courseName: payload.courseName,
+        objCount: 0,
+        theoryCount: finalQuestions.length,
+        dateGenerated: todayIso,
+        isDemonstrationData: false,
+        persistenceStatus: 'session_only',
+        theoryGenerationMetadata: metadata,
+        objectiveQuestions: [],
+        theoryQuestions: finalQuestions,
+      };
+
+      const sessionGenerationsUsed = ledger.getUserGenerationCount(
+        payload.userId,
+        options.nowProvider?.(),
+      );
+
+      return {
+        questionSet,
+        metadata,
+        usage: {
+          sessionGenerationsUsed,
+          maxMonthlyGenerations: limits.maxMonthlyGenerations,
+          remainingMonthlyGenerations: Math.max(
+            0,
+            limits.maxMonthlyGenerations - sessionGenerationsUsed,
+          ),
+          sessionSpendUsd: ledger.getCurrentMonthSpendUsd(options.nowProvider?.()),
+          globalMonthlyCeilingUsd: spendingPolicy.monthlyCeilingUsd,
+          usageTrackingConnected: false,
+        },
+      };
+    } finally {
+      ledger.releaseReservation(reservation.reservationId);
+    }
+  } finally {
+    lockSet.delete(lockKey);
   }
-
-  const needsReviewCount = finalQuestions.filter((q) => q.supportStatus === 'needs_review').length;
-  if (needsReviewCount > 0) {
-    collectedWarnings.add(
-      `${needsReviewCount} question${needsReviewCount === 1 ? ' is' : 's are'} flagged for source review because the uploaded PDF offers limited depth on part of the prompt.`,
-    );
-  }
-  if (finalQuestions.length < payload.config.questionCount) {
-    collectedWarnings.add(
-      `Generated ${finalQuestions.length} of ${payload.config.questionCount} requested theory questions because source depth or strict validation prevented inventing unsupported items.`,
-    );
-  }
-
-  // 7. Record consumption in session ledger
-  const requestId = crypto.randomUUID();
-  const consumptionRecord = ledger.recordGenerationSuccess({
-    requestId,
-    userId: payload.userId,
-    model,
-    inputTokens: totalInputTokens,
-    outputTokens: totalOutputTokens,
-  });
-  void consumptionRecord;
-
-  const durationMs = Math.max(1, Date.now() - startedAt);
-  const metadata: TheoryGenerationMetadata = {
-    model,
-    format: payload.config.format,
-    difficulty: payload.config.difficulty,
-    topicFocus: payload.config.topicFocus,
-    marksPerQuestion: payload.config.marksPerQuestion,
-    requestedCount: payload.config.questionCount,
-    generatedCount: finalQuestions.length,
-    chunksPlanned: chunks.length,
-    chunksProcessed: chunksProcessedCount,
-    sectionsProcessed,
-    topicsIdentified: Array.from(allTopics),
-    warnings: Array.from(collectedWarnings),
-    inputTokens: totalInputTokens,
-    outputTokens: totalOutputTokens,
-    estimatedCostUsd: estimateGeminiCostUsd(model, totalInputTokens, totalOutputTokens),
-    rejectedCount: totalRejectedCount,
-    deduplicatedCount: dedupResult.removedCount,
-    durationMs,
-  };
-
-  const formatTag =
-    payload.config.format === 'short_answer'
-      ? 'Short Answer'
-      : payload.config.format === 'structured'
-        ? 'Structured Theory'
-        : payload.config.format === 'essay'
-          ? 'Essay'
-          : 'Mixed Theory';
-
-  const todayIso = new Date().toISOString().slice(0, 10);
-  const questionSet: QuestionSet = {
-    id: `qs-${requestId.slice(0, 8)}`,
-    ownerId: payload.userId,
-    name: `${payload.courseCode} ${formatTag} (${finalQuestions.length}Q · ${payload.config.difficulty})`,
-    documentId: payload.documentId,
-    sourceDocumentName: payload.documentTitle,
-    courseCode: payload.courseCode,
-    courseName: payload.courseName,
-    objCount: 0,
-    theoryCount: finalQuestions.length,
-    dateGenerated: todayIso,
-    isDemonstrationData: false,
-    persistenceStatus: 'session_only',
-    theoryGenerationMetadata: metadata,
-    objectiveQuestions: [],
-    theoryQuestions: finalQuestions,
-  };
-
-  const sessionGenerationsUsed = ledger.getUserGenerationCount(payload.userId);
-
-  return {
-    questionSet,
-    metadata,
-    usage: {
-      sessionGenerationsUsed,
-      maxMonthlyGenerations: limits.maxMonthlyGenerations,
-      remainingMonthlyGenerations: Math.max(
-        0,
-        limits.maxMonthlyGenerations - sessionGenerationsUsed,
-      ),
-      sessionSpendUsd: ledger.getCurrentMonthSpendUsd(),
-      globalMonthlyCeilingUsd: spendingPolicy.monthlyCeilingUsd,
-      usageTrackingConnected: false,
-    },
-  };
 }
 
 export const VERIFICATION_RESPONSE_SCHEMA = {
@@ -1236,11 +1582,21 @@ export async function verifyQuestionsWithGemini(
   const spendingPolicy = options.spendingPolicy ?? getGlobalSpendingPolicy();
   const ledger = options.usageLedger ?? sessionUsageLedger;
   const model = options.model?.trim() || getConfiguredGeminiModel();
-  const timeoutMs = options.timeoutMs ?? 35_000;
+  const timeoutMs = options.timeoutMs ?? 40_000;
+  const overallTimeoutMs = options.overallTimeoutMs;
+  const deadlineMs =
+    overallTimeoutMs !== undefined
+      ? startedAt + Math.max(50, overallTimeoutMs)
+      : options.timeoutMs === undefined
+        ? startedAt + 65_000
+        : undefined;
   const lockSet = options.inFlightLocks ?? activeVerificationLocks;
+  const requestId = crypto.randomUUID();
 
-  // 1. Validate request payload
-  const validation = validateVerificationRequest(rawBody);
+  // 1. Validate request payload (authoritative server userId overrides any client-supplied userId)
+  const validation = validateVerificationRequest(
+    applyVerifiedUserId(rawBody, options.verifiedUserId),
+  );
   if (!validation.valid || !validation.normalized) {
     throw new GeminiServiceError(
       'VALIDATION_ERROR',
@@ -1264,10 +1620,31 @@ export async function verifyQuestionsWithGemini(
   lockSet.add(lockKey);
 
   try {
-    // 3. Enforce monthly verification quota per student
+    const targets = selectVerificationTargets(payload);
+    const extractablePages = payload.pages.filter(
+      (p) => p.hasExtractableText && p.text.trim().length > 0,
+    );
+
+    const makeUsageSnapshot = () => {
+      const used = ledger.getUserVerificationCount(
+        payload.userId,
+        options.nowProvider?.(),
+      );
+      return {
+        sessionVerificationsUsed: used,
+        maxMonthlyVerifications: limits.maxMonthlyVerifications,
+        remainingMonthlyVerifications: Math.max(0, limits.maxMonthlyVerifications - used),
+        sessionSpendUsd: ledger.getCurrentMonthSpendUsd(options.nowProvider?.()),
+        globalMonthlyCeilingUsd: spendingPolicy.monthlyCeilingUsd,
+        usageTrackingConnected: false,
+      };
+    };
+
+    // 3. Enforce monthly verification quota check before proceeding
     const quotaCheck = ledger.checkUserMonthlyVerificationQuota(
       payload.userId,
       limits.maxMonthlyVerifications,
+      options.nowProvider?.(),
     );
     if (!quotaCheck.allowed) {
       throw new GeminiServiceError(
@@ -1276,23 +1653,6 @@ export async function verifyQuestionsWithGemini(
         429,
       );
     }
-
-    const targets = selectVerificationTargets(payload);
-    const extractablePages = payload.pages.filter(
-      (p) => p.hasExtractableText && p.text.trim().length > 0,
-    );
-
-    const makeUsageSnapshot = () => {
-      const used = ledger.getUserVerificationCount(payload.userId);
-      return {
-        sessionVerificationsUsed: used,
-        maxMonthlyVerifications: limits.maxMonthlyVerifications,
-        remainingMonthlyVerifications: Math.max(0, limits.maxMonthlyVerifications - used),
-        sessionSpendUsd: ledger.getCurrentMonthSpendUsd(),
-        globalMonthlyCeilingUsd: spendingPolicy.monthlyCeilingUsd,
-        usageTrackingConnected: false,
-      };
-    };
 
     // 4. Gracefully fail without consuming quota or overwriting answers when source pages are missing
     if (extractablePages.length === 0) {
@@ -1341,7 +1701,7 @@ export async function verifyQuestionsWithGemini(
     const objTargetCount = targets.filter((t) => t.kind === 'obj').length;
     const theoryTargetCount = targets.filter((t) => t.kind === 'theory').length;
 
-    // 5. Enforce global spending ceiling BEFORE calling Gemini
+    // 5. Enforce global spending ceiling BEFORE reserving quota or calling Gemini
     const projectedCostUsd = estimateProjectedVerificationCostUsd(
       totalDocChars,
       objTargetCount,
@@ -1357,176 +1717,1126 @@ export async function verifyQuestionsWithGemini(
       );
     }
 
-    // 6. Prepare invoker (validates GEMINI_API_KEY when using live SDK)
+    // 6. Prepare invoker BEFORE reserving quota
     const invokeBatch =
       options.invoker ?? createDefaultGeminiInvoker(VERIFICATION_RESPONSE_SCHEMA);
 
-    const pageTextByNumber = new Map<number, string>();
-    for (const page of payload.pages) {
-      pageTextByNumber.set(page.pageNumber, page.text);
+    // 7. Atomically reserve verification quota slot (only committed when >= 1 batch succeeds)
+    const reservationResult = ledger.reserveQuota(
+      'verification',
+      payload.userId,
+      limits.maxMonthlyVerifications,
+      options.nowProvider?.(),
+    );
+    if (!reservationResult.allowed) {
+      throw new GeminiServiceError(
+        'QUOTA_EXCEEDED',
+        reservationResult.reason,
+        429,
+      );
+    }
+    const reservation = reservationResult.reservation;
+
+    try {
+      const pageTextByNumber = new Map<number, string>();
+      for (const page of payload.pages) {
+        pageTextByNumber.set(page.pageNumber, page.text);
+      }
+
+      const systemInstruction = buildVerificationSystemInstruction(payload);
+      const resultById = new Map<string, QuestionVerificationRecord>();
+      const failureMessages = new Set<string>();
+
+      let totalInputTokens = 0;
+      let totalOutputTokens = 0;
+      let batchesSucceeded = 0;
+      const interCallDelayMs =
+        options.interCallDelayMs ?? (options.invoker ? 0 : 250);
+
+      for (let batchIdx = 0; batchIdx < batches.length; batchIdx += 1) {
+        const batch = batches[batchIdx];
+
+        if (deadlineMs !== undefined && Date.now() >= deadlineMs - 50) {
+          const deadlineMessage =
+            'Verification exceeded the overall request deadline. Original answer preserved.';
+          failureMessages.add(deadlineMessage);
+          for (let restIdx = batchIdx; restIdx < batches.length; restIdx += 1) {
+            for (const item of batches[restIdx].items) {
+              resultById.set(
+                item.id,
+                buildVerificationFailureRecord({
+                  documentName: payload.documentTitle,
+                  citedPages: item.citedPages,
+                  model,
+                  reason: deadlineMessage,
+                }),
+              );
+            }
+          }
+          break;
+        }
+
+        if (
+          batchIdx > 0 &&
+          interCallDelayMs > 0 &&
+          (deadlineMs === undefined || deadlineMs - Date.now() > interCallDelayMs + 4_000)
+        ) {
+          await new Promise((resolve) => setTimeout(resolve, interCallDelayMs));
+        }
+
+        const contents = buildVerificationBatchPrompt(batch);
+        const batchObjCount = batch.items.filter((i) => i.kind === 'obj').length;
+        const batchTheoryCount = batch.items.filter((i) => i.kind === 'theory').length;
+        const maxOutputTokens = calculateVerificationMaxOutputTokens(
+          batchObjCount,
+          batchTheoryCount,
+        );
+
+        let batchOutput: GeminiChunkCallOutput;
+        try {
+          const retried = await executeWithGeminiRetry(
+            ({ signal }) =>
+              invokeBatch({
+                model,
+                systemInstruction,
+                contents,
+                maxOutputTokens,
+                signal,
+              }),
+            {
+              maxRetries: options.maxRetries,
+              baseDelayMs: options.retryBaseDelayMs,
+              maxDelayMs: options.retryMaxDelayMs,
+              timeoutMs,
+              deadlineMs,
+              requestId,
+              operation: 'verify',
+              model,
+              userId: payload.userId,
+              onDiagnostic: options.onDiagnostic,
+            },
+          );
+          batchOutput = retried.result;
+        } catch (err) {
+          const classified = classifyUpstreamGeminiError(err);
+          failureMessages.add(classified.message);
+          const preserveReason = `${classified.message} Original answer preserved.`;
+          const shouldStopRemainingBatches =
+            classified.code === 'RATE_LIMITED' || classified.code === 'TIMEOUT';
+
+          for (const item of batch.items) {
+            resultById.set(
+              item.id,
+              buildVerificationFailureRecord({
+                documentName: payload.documentTitle,
+                citedPages: item.citedPages,
+                model,
+                reason: preserveReason,
+              }),
+            );
+          }
+
+          if (shouldStopRemainingBatches) {
+            for (let restIdx = batchIdx + 1; restIdx < batches.length; restIdx += 1) {
+              for (const item of batches[restIdx].items) {
+                resultById.set(
+                  item.id,
+                  buildVerificationFailureRecord({
+                    documentName: payload.documentTitle,
+                    citedPages: item.citedPages,
+                    model,
+                    reason: preserveReason,
+                  }),
+                );
+              }
+            }
+            break;
+          }
+          continue;
+        }
+
+        const batchInputTokens =
+          batchOutput.inputTokens ?? estimateTokenCount(`${systemInstruction}\n${contents}`);
+        const batchOutputTokens =
+          batchOutput.outputTokens ?? estimateTokenCount(batchOutput.text);
+
+        totalInputTokens += batchInputTokens;
+        totalOutputTokens += batchOutputTokens;
+
+        try {
+          const parsed = validateAndNormalizeVerificationPayload({
+            rawText: batchOutput.text,
+            items: batch.items,
+            pageTextByNumber,
+            documentName: payload.documentTitle,
+            model,
+          });
+          batchesSucceeded += 1;
+          for (const [qId, rec] of parsed.byQuestionId.entries()) {
+            resultById.set(qId, rec);
+          }
+          if (parsed.malformedItemCount > 0) {
+            failureMessages.add(
+              `${parsed.malformedItemCount} question${parsed.malformedItemCount === 1 ? '' : 's'} returned incomplete verification output and preserved original content.`,
+            );
+          }
+        } catch (parseErr) {
+          const msg =
+            parseErr instanceof Error
+              ? parseErr.message
+              : 'Malformed Gemini verification JSON.';
+          failureMessages.add(msg);
+          for (const item of batch.items) {
+            resultById.set(
+              item.id,
+              buildVerificationFailureRecord({
+                documentName: payload.documentTitle,
+                citedPages: item.citedPages,
+                model,
+                reason: `${msg} Original answer preserved.`,
+              }),
+            );
+          }
+        }
+      }
+
+      const orderedResults: VerificationQuestionResult[] = targets.map((item) => ({
+        questionId: item.id,
+        kind: item.kind,
+        verification:
+          resultById.get(item.id) ??
+          buildVerificationFailureRecord({
+            documentName: payload.documentTitle,
+            citedPages: item.citedPages,
+            model,
+            reason: 'Verification did not return a record for this question. Original answer preserved.',
+          }),
+      }));
+
+      let verifiedCount = 0;
+      let needsReviewCount = 0;
+      let unsupportedCount = 0;
+      let failedCount = 0;
+      for (const r of orderedResults) {
+        switch (r.verification.status) {
+          case 'VERIFIED':
+            verifiedCount += 1;
+            break;
+          case 'NEEDS_REVIEW':
+            needsReviewCount += 1;
+            break;
+          case 'UNSUPPORTED':
+            unsupportedCount += 1;
+            break;
+          case 'VERIFICATION_FAILED':
+            failedCount += 1;
+            break;
+        }
+      }
+
+      if (batchesSucceeded > 0) {
+        ledger.commitReservation(reservation.reservationId, {
+          requestId,
+          model,
+          inputTokens: totalInputTokens,
+          outputTokens: totalOutputTokens,
+        });
+      }
+
+      const overallStatus: VerificationResponse['overallStatus'] =
+        batchesSucceeded === 0 || failedCount === orderedResults.length
+          ? 'failed'
+          : failedCount > 0
+            ? 'partial_failure'
+            : 'completed';
+
+      return {
+        questionSetId: payload.questionSetId,
+        overallStatus,
+        failureReason:
+          failureMessages.size > 0 ? Array.from(failureMessages).join(' ') : undefined,
+        results: orderedResults,
+        metadata: {
+          model,
+          totalVerifiedAttempted: orderedResults.length,
+          verifiedCount,
+          needsReviewCount,
+          unsupportedCount,
+          failedCount,
+          inputTokens: totalInputTokens,
+          outputTokens: totalOutputTokens,
+          estimatedCostUsd: estimateGeminiCostUsd(model, totalInputTokens, totalOutputTokens),
+          durationMs: Math.max(1, Date.now() - startedAt),
+        },
+        usage: makeUsageSnapshot(),
+      };
+    } finally {
+      ledger.releaseReservation(reservation.reservationId);
+    }
+  } finally {
+    lockSet.delete(lockKey);
+  }
+}
+
+export const SUMMARY_SECTION_RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    heading: { type: Type.STRING },
+    pageNumbers: {
+      type: Type.ARRAY,
+      items: { type: Type.INTEGER },
+    },
+    sectionOverview: { type: Type.STRING },
+    importantExplanations: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+    },
+    explanatoryWordingNotes: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+    },
+    keyPoints: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+    },
+    definitions: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          term: { type: Type.STRING },
+          definition: { type: Type.STRING },
+          pageNumbers: {
+            type: Type.ARRAY,
+            items: { type: Type.INTEGER },
+          },
+          sourceSupported: { type: Type.BOOLEAN },
+        },
+        required: ['term', 'definition', 'pageNumbers'],
+      },
+    },
+    formulas: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          name: { type: Type.STRING },
+          expression: { type: Type.STRING },
+          meaning: { type: Type.STRING },
+          pageNumbers: {
+            type: Type.ARRAY,
+            items: { type: Type.INTEGER },
+          },
+        },
+        required: ['name', 'expression', 'meaning', 'pageNumbers'],
+      },
+    },
+    processes: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          title: { type: Type.STRING },
+          steps: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+          },
+          pageNumbers: {
+            type: Type.ARRAY,
+            items: { type: Type.INTEGER },
+          },
+        },
+        required: ['title', 'steps', 'pageNumbers'],
+      },
+    },
+    comparisons: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          topic: { type: Type.STRING },
+          comparisonSummary: { type: Type.STRING },
+          pageNumbers: {
+            type: Type.ARRAY,
+            items: { type: Type.INTEGER },
+          },
+        },
+        required: ['topic', 'comparisonSummary', 'pageNumbers'],
+      },
+    },
+    examples: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          title: { type: Type.STRING },
+          description: { type: Type.STRING },
+          isIllustrative: { type: Type.BOOLEAN },
+          pageNumbers: {
+            type: Type.ARRAY,
+            items: { type: Type.INTEGER },
+          },
+        },
+        required: ['title', 'description', 'isIllustrative', 'pageNumbers'],
+      },
+    },
+    sourceEvidenceExcerpts: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+    },
+    insufficientContent: { type: Type.BOOLEAN },
+    insufficientContentReason: { type: Type.STRING },
+  },
+  required: [
+    'heading',
+    'pageNumbers',
+    'sectionOverview',
+    'importantExplanations',
+    'keyPoints',
+    'sourceEvidenceExcerpts',
+  ],
+};
+
+export const SUMMARY_CONSOLIDATION_RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    mainSubject: { type: Type.STRING },
+    overview: { type: Type.STRING },
+    centralIdeas: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+    },
+    conceptRelationships: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+    },
+    majorConclusions: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+    },
+    revisionPoints: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+    },
+  },
+  required: [
+    'mainSubject',
+    'overview',
+    'centralIdeas',
+    'majorConclusions',
+    'revisionPoints',
+  ],
+};
+
+const activeSummaryLocks = new Set<string>();
+
+export interface SummarizePdfOptions extends GenerateObjExamOptions {
+  inFlightLocks?: Set<string>;
+  consolidationInvoker?: GeminiChunkInvoker;
+  sectionConcurrency?: number;
+  overallTimeoutMs?: number;
+  onProgress?: (event: SummaryPipelineProgressEvent) => void;
+}
+
+function getSummaryFormatGuidance(format: SummaryFormat, length: SummaryLength): string {
+  const depthNote =
+    length === 'short'
+      ? 'Keep explanations tight, crisp, and high-signal.'
+      : length === 'medium'
+        ? 'Provide balanced academic explanations with essential context.'
+        : 'Provide thorough, comprehensive academic explanations covering nuances.';
+
+  switch (format) {
+    case 'quick':
+      return `FORMAT: Quick Summary. Focus on main subject, central ideas, essential concepts, and major conclusions. ${depthNote}`;
+    case 'detailed':
+      return `FORMAT: Detailed Summary. Cover major topics, full academic explanations, definitions, source examples, relationships between concepts, and conclusions. ${depthNote}`;
+    case 'chapter_by_chapter':
+      return `FORMAT: Chapter-by-Chapter Summary. Preserve original section/chapter heading structure, provide clear section overview, key explanations, takeaways, and exact page citations. ${depthNote}`;
+    case 'revision_notes':
+      return `FORMAT: Revision Notes. Extract exam-ready definitions, key concepts, verbatim formulas/equations with variable meanings, numbered processes, concept comparisons, and high-yield revision points. ${depthNote}`;
+    case 'simplified':
+      return `FORMAT: Simplified Explanation. Explain complex material in clearer, accessible student-friendly prose while preserving accurate academic terminology and original technical meaning. Break dense arguments into clear step-by-step explanations in "processes" or "explanatoryWordingNotes". Only include illustrative examples (marked isIllustrative: true) when helpful and explicitly distinct from source examples. ${depthNote}`;
+  }
+}
+
+function buildSummarySectionSystemInstruction(input: {
+  documentTitle: string;
+  courseCode: string;
+  courseName: string;
+  format: SummaryFormat;
+  length: SummaryLength;
+  includeDefinitions: boolean;
+  includeFormulas: boolean;
+  includeExamples: boolean;
+  includeRevisionPoints: boolean;
+}): string {
+  return [
+    'You are ExamForge Academic Summariser, a strict university study-guide author.',
+    `Course: ${input.courseCode} — ${input.courseName}. Document: "${input.documentTitle}".`,
+    getSummaryFormatGuidance(input.format, input.length),
+    'CRITICAL GROUNDING & ACCURACY RULES:',
+    '1. Base ALL factual claims, definitions, formulas, and conclusions strictly on the [PAGE N] text provided.',
+    '2. NEVER invent page numbers, quotations, chapter headings, equations, definitions, or outside facts.',
+    '3. Preserve mathematical formulas and equations verbatim in "formulas" (include name, exact expression, and variable meanings). Never alter mathematical signs, exponents, or variables.',
+    '4. Cite ONLY exact integer page numbers from the [PAGE N] markers provided.',
+    '5. Include verbatim sourceEvidenceExcerpts copied directly from the provided pages.',
+    '6. Keep directly supported explanations in "importantExplanations" and put any clarifying/bridging wording (especially for Simplified format) in "explanatoryWordingNotes".',
+    '7. If a source section includes examples, set isIllustrative: false and cite pages. Only include illustrative examples when format is "simplified" or examples are enabled and clearly set isIllustrative: true with empty pageNumbers.',
+    `8. Toggles: includeDefinitions=${input.includeDefinitions}, includeFormulas=${input.includeFormulas}, includeExamples=${input.includeExamples}, includeRevisionPoints=${input.includeRevisionPoints}.`,
+    '9. If extracted content in the section is too brief or incomplete, set insufficientContent=true with a clear insufficientContentReason instead of padding with invented material.',
+  ].join('\n');
+}
+
+function buildSummarySectionPrompt(input: {
+  section: SummarySectionDescriptor;
+  pages: Array<{ pageNumber: number; text: string }>;
+  sourceFormulaCandidates: string[];
+}): string {
+  const pageBlocks = input.pages
+    .filter((p) => input.section.pageNumbers.includes(p.pageNumber) && p.text.trim().length > 0)
+    .map((p) => `[PAGE ${p.pageNumber}]\n${p.text.trim()}`)
+    .join('\n\n---\n\n');
+
+  const formulaHint =
+    input.sourceFormulaCandidates.length > 0
+      ? `\nDETECTED EQUATIONS IN SOURCE (preserve verbatim if present in this section):\n${input.sourceFormulaCandidates.slice(0, 12).join('\n')}\n`
+      : '';
+
+  return [
+    `Summarise Section ${input.section.index}: "${input.section.title}" (Pages ${input.section.startPage}–${input.section.endPage}).`,
+    'Return strictly valid JSON matching the schema.',
+    formulaHint,
+    'SOURCE PAGES:',
+    pageBlocks,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+function buildSummaryConsolidationPrompt(input: {
+  documentTitle: string;
+  courseCode: string;
+  courseName: string;
+  format: SummaryFormat;
+  length: SummaryLength;
+  includeRevisionPoints: boolean;
+  sections: SummarySectionOutput[];
+}): string {
+  const compactSections = input.sections.map((sec) => ({
+    heading: sec.originalHeading,
+    pageNumbers: sec.pageNumbers,
+    status: sec.processingStatus,
+    overview: sec.sectionOverview,
+    keyPoints: sec.keyPoints,
+    importantExplanations: sec.importantExplanations.slice(0, 5),
+    formulas: sec.formulas.map((f) => `${f.name}: ${f.expression}`),
+  }));
+
+  return [
+    `Consolidate the validated section summaries below into a unified ${formatSummaryFormatLabel(input.format)} (${input.length} length) for "${input.documentTitle}" (${input.courseCode} — ${input.courseName}).`,
+    'Eliminate repetition across sections, synthesize relationships between concepts across sections, preserve original academic meaning, and list major conclusions.',
+    input.includeRevisionPoints
+      ? 'Populate revisionPoints with high-yield exam revision takeaways grounded strictly in the section summaries.'
+      : 'Return an empty array for revisionPoints.',
+    'VALIDATED SECTION SUMMARIES:',
+    JSON.stringify(compactSections, null, 2),
+  ].join('\n\n');
+}
+
+export async function summarizePdfWithGemini(
+  rawBody: unknown,
+  options: SummarizePdfOptions = {},
+): Promise<SummaryGenerationResponse> {
+  const startedAt = Date.now();
+  const limits = options.limits ?? getActiveUsageLimits();
+  const spendingPolicy = options.spendingPolicy ?? getGlobalSpendingPolicy();
+  const ledger = options.usageLedger ?? sessionUsageLedger;
+  const model = options.model?.trim() || getConfiguredGeminiModel();
+  const timeoutMs = options.timeoutMs ?? 25_000;
+  const overallTimeoutMs = options.overallTimeoutMs;
+  const deadlineMs =
+    overallTimeoutMs !== undefined
+      ? startedAt + Math.max(50, overallTimeoutMs)
+      : options.timeoutMs === undefined
+        ? startedAt + 55_000
+        : undefined;
+  const requestedConcurrency = Math.max(1, Math.min(5, Math.floor(options.sectionConcurrency ?? 1)));
+  const interCallDelayMs =
+    options.interCallDelayMs ?? (options.invoker || requestedConcurrency > 1 ? 0 : 250);
+  const lockSet = options.inFlightLocks ?? activeSummaryLocks;
+  const requestId = crypto.randomUUID();
+
+  const emitProgress = (event: Omit<SummaryPipelineProgressEvent, 'elapsedMs'>) => {
+    try {
+      options.onProgress?.({
+        ...event,
+        elapsedMs: Math.max(1, Date.now() - startedAt),
+      });
+    } catch {
+      // Progress listener failures must never abort generation
+    }
+  };
+
+  // 1. Validate payload & extracted pages (authoritative server userId overrides any client-supplied userId)
+  const validation = validateSummaryGenerationRequest(
+    applyVerifiedUserId(rawBody, options.verifiedUserId),
+  );
+  if (!validation.valid || !validation.normalized) {
+    throw new GeminiServiceError(
+      'VALIDATION_ERROR',
+      validation.error ?? 'Invalid smart summary request payload.',
+      validation.httpStatus ?? 400,
+    );
+  }
+  const payload = validation.normalized;
+
+  // 2. Duplicate in-flight lock
+  const lockKey = `${payload.userId}:${payload.documentId}:${payload.config.format}:${payload.config.targetSectionId}`;
+  if (lockSet.has(lockKey)) {
+    throw new GeminiServiceError(
+      'DUPLICATE_REQUEST',
+      'A smart summary is already being generated for this document and format. Please wait for it to finish.',
+      409,
+    );
+  }
+  lockSet.add(lockKey);
+
+  try {
+    // STAGE 1: Document Analysis (before reserving quota so invalid section selection doesn't touch quota)
+    const analysis = analyzeDocumentStructureForSummary({
+      pages: payload.pages,
+      config: payload.config,
+      limits,
+      maxCharsPerSection: options.maxChunkChars,
+    });
+    if (!analysis.valid || !analysis.plan) {
+      throw new GeminiServiceError(
+        'VALIDATION_ERROR',
+        analysis.error ?? 'Unable to analyze document sections.',
+        400,
+      );
+    }
+    const plan = analysis.plan;
+    const totalDocChars = plan.sectionsToProcess.reduce(
+      (sum, sec) => sum + sec.characterCount,
+      0,
+    );
+
+    emitProgress({
+      stage: 'document_analysis',
+      stepNumber: 1,
+      message: `Analyzed ${plan.detectedSections.length} section${plan.detectedSections.length === 1 ? '' : 's'} (${plan.sectionsToProcess.length} queued).`,
+      sectionsCompleted: 0,
+      totalSections: plan.sectionsToProcess.length,
+    });
+
+    // 3. Enforce global spending ceiling BEFORE reserving quota or calling Gemini
+    const projectedCostUsd = estimateProjectedSummaryCostUsd(
+      totalDocChars,
+      plan.sectionsToProcess.length,
+      payload.config.format,
+      payload.config.length,
+      model,
+    );
+    const spendingCheck = ledger.checkSpendingBeforeRequest(projectedCostUsd, spendingPolicy);
+    if (!spendingCheck.allowed) {
+      throw new GeminiServiceError(
+        'SPENDING_CEILING_REACHED',
+        spendingCheck.reason ?? 'Global monthly spending ceiling reached.',
+        429,
+      );
     }
 
-    const systemInstruction = buildVerificationSystemInstruction(payload);
-    const resultById = new Map<string, QuestionVerificationRecord>();
-    const failureMessages = new Set<string>();
+    // 4. Prepare invokers BEFORE reserving quota so missing API key fails cleanly
+    const invokeSection =
+      options.invoker ?? createDefaultGeminiInvoker(SUMMARY_SECTION_RESPONSE_SCHEMA);
+    const invokeConsolidation =
+      options.consolidationInvoker ??
+      options.invoker ??
+      createDefaultGeminiInvoker(SUMMARY_CONSOLIDATION_RESPONSE_SCHEMA);
 
-    let totalInputTokens = 0;
-    let totalOutputTokens = 0;
-    let batchesSucceeded = 0;
+    // 5. Atomically reserve monthly smart summary quota slot (released on any failure)
+    const reservationResult = ledger.reserveQuota(
+      'summary',
+      payload.userId,
+      limits.maxMonthlySummaries,
+      options.nowProvider?.(),
+    );
+    if (!reservationResult.allowed) {
+      throw new GeminiServiceError(
+        'QUOTA_EXCEEDED',
+        reservationResult.reason,
+        429,
+      );
+    }
+    const reservation = reservationResult.reservation;
 
-    for (const batch of batches) {
-      const contents = buildVerificationBatchPrompt(batch);
-      const batchObjCount = batch.items.filter((i) => i.kind === 'obj').length;
-      const batchTheoryCount = batch.items.filter((i) => i.kind === 'theory').length;
-      const maxOutputTokens = calculateVerificationMaxOutputTokens(
-        batchObjCount,
-        batchTheoryCount,
+    try {
+      const pageTextByNumber = new Map<number, string>();
+      const extractablePageSet = new Set<number>();
+      for (const p of payload.pages) {
+        pageTextByNumber.set(p.pageNumber, p.text);
+        if (p.hasExtractableText && p.text.trim().length > 0) {
+          extractablePageSet.add(p.pageNumber);
+        }
+      }
+
+      const sectionSystemInstruction = buildSummarySectionSystemInstruction({
+        documentTitle: payload.documentTitle,
+        courseCode: payload.courseCode,
+        courseName: payload.courseName,
+        format: payload.config.format,
+        length: payload.config.length,
+        includeDefinitions: payload.config.includeDefinitions,
+        includeFormulas: payload.config.includeFormulas,
+        includeExamples: payload.config.includeExamples,
+        includeRevisionPoints: payload.config.includeRevisionPoints,
+      });
+
+      const maxOutputTokens = calculateSummaryMaxOutputTokens(
+        payload.config.length,
+        limits.maxSummaryOutputTokens,
       );
 
-      let batchOutput: GeminiChunkCallOutput;
-      try {
-        batchOutput = await runWithTimeout(
-          invokeBatch({
-            model,
-            systemInstruction,
-            contents,
-            maxOutputTokens,
-          }),
-          timeoutMs,
+      // STAGE 2: Bounded-Concurrency Section Summarisation with retry/backoff & deadline budget
+      const totalSections = plan.sectionsToProcess.length;
+      const orderedSectionOutputs: SummarySectionOutput[] = new Array(totalSections);
+      const sectionWarnings: string[][] = Array.from({ length: totalSections }, () => []);
+      let totalInputTokens = 0;
+      let totalOutputTokens = 0;
+      let successfulSectionsCount = 0;
+      let completedSectionsCount = 0;
+      let firstFatalError: GeminiServiceError | null = null;
+
+      emitProgress({
+        stage: 'section_summarisation',
+        stepNumber: 2,
+        message: `Summarising 0 of ${totalSections} section${totalSections === 1 ? '' : 's'}...`,
+        sectionsCompleted: 0,
+        totalSections,
+      });
+
+      const buildFailedSectionOutput = (
+        section: SummarySectionDescriptor,
+        statusNote: string,
+      ): SummarySectionOutput => ({
+        sectionId: section.sectionId,
+        index: section.index,
+        originalHeading: section.title,
+        sourceDocumentName: payload.documentTitle,
+        pageNumbers: section.pageNumbers,
+        processingStatus: 'failed',
+        statusNote,
+        sectionOverview: '',
+        importantExplanations: [],
+        explanatoryWordingNotes: [],
+        keyPoints: [],
+        definitions: [],
+        formulas: [],
+        processes: [],
+        comparisons: [],
+        examples: [],
+        sourceEvidenceExcerpts: [],
+        evidenceVerifiedAgainstPages: false,
+      });
+
+      let nextSectionIndex = 0;
+      const workerCount = Math.min(requestedConcurrency, totalSections);
+
+      const runWorker = async () => {
+        while (true) {
+          const idx = nextSectionIndex;
+          nextSectionIndex += 1;
+          if (idx >= totalSections) break;
+
+          const section = plan.sectionsToProcess[idx];
+
+          if (
+            firstFatalError &&
+            (firstFatalError.code === 'RATE_LIMITED' || firstFatalError.code === 'TIMEOUT')
+          ) {
+            const abortReason = `Skipped remaining section "${section.title}" after earlier ${firstFatalError.code === 'RATE_LIMITED' ? 'rate-limit' : 'timeout'}: ${firstFatalError.message}`;
+            sectionWarnings[idx].push(abortReason);
+            orderedSectionOutputs[idx] = buildFailedSectionOutput(section, abortReason);
+            completedSectionsCount += 1;
+            emitProgress({
+              stage: 'section_summarisation',
+              stepNumber: 2,
+              message: `Processed ${completedSectionsCount} of ${totalSections} section${totalSections === 1 ? '' : 's'}...`,
+              sectionsCompleted: completedSectionsCount,
+              totalSections,
+            });
+            continue;
+          }
+
+          if (deadlineMs !== undefined && Date.now() >= deadlineMs - 50) {
+            const timeoutErr = new GeminiServiceError(
+              'TIMEOUT',
+              `Summary generation exceeded the ${Math.max(1, Math.round((overallTimeoutMs ?? 55_000) / 1000))}s request deadline while queueing "${section.title}". Try summarising a specific chapter or retrying shortly.`,
+              504,
+            );
+            if (!firstFatalError) firstFatalError = timeoutErr;
+            sectionWarnings[idx].push(`Section "${section.title}" timed out: ${timeoutErr.message}`);
+            orderedSectionOutputs[idx] = buildFailedSectionOutput(section, timeoutErr.message);
+            completedSectionsCount += 1;
+            emitProgress({
+              stage: 'section_summarisation',
+              stepNumber: 2,
+              message: `Processed ${completedSectionsCount} of ${totalSections} section${totalSections === 1 ? '' : 's'}...`,
+              sectionsCompleted: completedSectionsCount,
+              totalSections,
+            });
+            continue;
+          }
+
+          if (
+            idx > 0 &&
+            interCallDelayMs > 0 &&
+            (deadlineMs === undefined || deadlineMs - Date.now() > interCallDelayMs + 4_000)
+          ) {
+            await new Promise((resolve) => setTimeout(resolve, interCallDelayMs));
+          }
+
+          const contents = buildSummarySectionPrompt({
+            section,
+            pages: payload.pages,
+            sourceFormulaCandidates: plan.sourceFormulaCandidates,
+          });
+
+          let rawOutput: GeminiChunkCallOutput;
+          try {
+            const retried = await executeWithGeminiRetry(
+              ({ signal }) =>
+                invokeSection({
+                  model,
+                  systemInstruction: sectionSystemInstruction,
+                  contents,
+                  maxOutputTokens,
+                  signal,
+                }),
+              {
+                maxRetries: options.maxRetries,
+                baseDelayMs: options.retryBaseDelayMs,
+                maxDelayMs: options.retryMaxDelayMs,
+                timeoutMs,
+                deadlineMs,
+                requestId,
+                operation: 'summary_section',
+                model,
+                userId: payload.userId,
+                onDiagnostic: options.onDiagnostic,
+              },
+            );
+            rawOutput = retried.result;
+          } catch (err) {
+            const classified = classifyUpstreamGeminiError(err);
+            if (!firstFatalError) firstFatalError = classified;
+            sectionWarnings[idx].push(`Section "${section.title}" failed: ${classified.message}`);
+            orderedSectionOutputs[idx] = buildFailedSectionOutput(section, classified.message);
+            completedSectionsCount += 1;
+            emitProgress({
+              stage: 'section_summarisation',
+              stepNumber: 2,
+              message: `Processed ${completedSectionsCount} of ${totalSections} section${totalSections === 1 ? '' : 's'}...`,
+              sectionsCompleted: completedSectionsCount,
+              totalSections,
+            });
+            continue;
+          }
+
+          totalInputTokens +=
+            rawOutput.inputTokens ?? estimateTokenCount(`${sectionSystemInstruction}\n${contents}`);
+          totalOutputTokens += rawOutput.outputTokens ?? estimateTokenCount(rawOutput.text);
+
+          try {
+            const validated = validateAndNormalizeSectionSummaryPayload({
+              rawText: rawOutput.text,
+              section,
+              documentTitle: payload.documentTitle,
+              pageTextByNumber,
+              config: payload.config,
+            });
+            orderedSectionOutputs[idx] = validated.sectionOutput;
+            sectionWarnings[idx].push(...validated.warnings);
+            successfulSectionsCount += 1;
+          } catch (parseErr) {
+            const msg =
+              parseErr instanceof Error
+                ? parseErr.message
+                : `Malformed summary output for section "${section.title}".`;
+            if (!firstFatalError) {
+              firstFatalError = new GeminiServiceError('INVALID_RESPONSE', msg, 502);
+            }
+            sectionWarnings[idx].push(msg);
+            orderedSectionOutputs[idx] = buildFailedSectionOutput(section, msg);
+          }
+
+          completedSectionsCount += 1;
+          emitProgress({
+            stage: 'section_summarisation',
+            stepNumber: 2,
+            message: `Processed ${completedSectionsCount} of ${totalSections} section${totalSections === 1 ? '' : 's'}...`,
+            sectionsCompleted: completedSectionsCount,
+            totalSections,
+          });
+        }
+      };
+
+      await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+
+      const sectionOutputs: SummarySectionOutput[] = [...orderedSectionOutputs];
+      const warnings = new Set<string>();
+      for (const list of sectionWarnings) {
+        for (const w of list) warnings.add(w);
+      }
+
+      if (successfulSectionsCount === 0) {
+        throw (
+          firstFatalError ??
+          new GeminiServiceError(
+            'INVALID_RESPONSE',
+            'No valid section summaries could be generated from the extracted document.',
+            502,
+          )
         );
-      } catch (err) {
-        const classified = classifyUpstreamGeminiError(err);
-        failureMessages.add(classified.message);
-        for (const item of batch.items) {
-          resultById.set(
-            item.id,
-            buildVerificationFailureRecord({
-              documentName: payload.documentTitle,
-              citedPages: item.citedPages,
-              model,
-              reason: `${classified.message} Original answer preserved.`,
-            }),
-          );
-        }
-        continue;
       }
 
-      const batchInputTokens =
-        batchOutput.inputTokens ?? estimateTokenCount(`${systemInstruction}\n${contents}`);
-      const batchOutputTokens =
-        batchOutput.outputTokens ?? estimateTokenCount(batchOutput.text);
-
-      totalInputTokens += batchInputTokens;
-      totalOutputTokens += batchOutputTokens;
-
-      try {
-        const parsed = validateAndNormalizeVerificationPayload({
-          rawText: batchOutput.text,
-          items: batch.items,
-          pageTextByNumber,
-          documentName: payload.documentTitle,
-          model,
+      // Append omitted sections explicitly so nothing is silently truncated
+      for (const omitted of plan.omittedSections) {
+        sectionOutputs.push({
+          sectionId: omitted.sectionId,
+          index: omitted.index,
+          originalHeading: omitted.title,
+          sourceDocumentName: payload.documentTitle,
+          pageNumbers: omitted.pageNumbers,
+          processingStatus: 'omitted',
+          statusNote:
+            plan.omissionReason ??
+            `Omitted due to max section limit (${limits.maxSummarySections}).`,
+          sectionOverview: '',
+          importantExplanations: [],
+          explanatoryWordingNotes: [],
+          keyPoints: [],
+          definitions: [],
+          formulas: [],
+          processes: [],
+          comparisons: [],
+          examples: [],
+          sourceEvidenceExcerpts: [],
+          evidenceVerifiedAgainstPages: false,
         });
-        batchesSucceeded += 1;
-        for (const [qId, rec] of parsed.byQuestionId.entries()) {
-          resultById.set(qId, rec);
-        }
-        if (parsed.malformedItemCount > 0) {
-          failureMessages.add(
-            `${parsed.malformedItemCount} question${parsed.malformedItemCount === 1 ? '' : 's'} returned incomplete verification output and preserved original content.`,
-          );
-        }
-      } catch (parseErr) {
-        const msg =
-          parseErr instanceof Error
-            ? parseErr.message
-            : 'Malformed Gemini verification JSON.';
-        failureMessages.add(msg);
-        for (const item of batch.items) {
-          resultById.set(
-            item.id,
-            buildVerificationFailureRecord({
-              documentName: payload.documentTitle,
-              citedPages: item.citedPages,
+      }
+
+      // STAGE 3: Summary Consolidation (skip redundant 2nd call for single-section runs; bounded retry before deterministic fallback)
+      const completedSections = sectionOutputs.filter(
+        (s) => s.processingStatus === 'completed' || s.processingStatus === 'insufficient_content',
+      );
+
+      emitProgress({
+        stage: 'consolidation',
+        stepNumber: 3,
+        message:
+          completedSections.length <= 1
+            ? 'Finalizing validated single-section study summary...'
+            : 'Consolidating cross-section concepts and eliminating repetition...',
+        sectionsCompleted: totalSections,
+        totalSections,
+      });
+
+      let consolidation: SummaryConsolidationOutput;
+      const remainingForConsolidationMs =
+        deadlineMs !== undefined ? deadlineMs - Date.now() : Infinity;
+
+      if (deadlineMs !== undefined && remainingForConsolidationMs < 2_500) {
+        warnings.add(
+          'Consolidation pass used deterministic synthesis to stay within the request timeout budget. All validated section summaries were preserved.',
+        );
+        consolidation = buildDeterministicFallbackConsolidation(
+          completedSections,
+          payload.documentTitle,
+          payload.config,
+        );
+      } else if (completedSections.length <= 1) {
+        consolidation = buildDeterministicFallbackConsolidation(
+          completedSections,
+          payload.documentTitle,
+          payload.config,
+        );
+      } else {
+        const consolidationSystem = [
+          'You are ExamForge Academic Editor synthesizing validated section summaries into a cohesive study summary.',
+          'Never add new external facts, invented page numbers, or altered equations. Return strictly valid JSON.',
+        ].join('\n');
+        const consolidationContents = buildSummaryConsolidationPrompt({
+          documentTitle: payload.documentTitle,
+          courseCode: payload.courseCode,
+          courseName: payload.courseName,
+          format: payload.config.format,
+          length: payload.config.length,
+          includeRevisionPoints: payload.config.includeRevisionPoints,
+          sections: completedSections,
+        });
+
+        try {
+          const retriedConsolidation = await executeWithGeminiRetry(
+            ({ signal }) =>
+              invokeConsolidation({
+                model,
+                systemInstruction: consolidationSystem,
+                contents: consolidationContents,
+                maxOutputTokens,
+                signal,
+              }),
+            {
+              maxRetries: Math.min(1, options.maxRetries ?? 1),
+              baseDelayMs: options.retryBaseDelayMs,
+              maxDelayMs: options.retryMaxDelayMs,
+              timeoutMs,
+              deadlineMs,
+              requestId,
+              operation: 'summary_consolidation',
               model,
-              reason: `${msg} Original answer preserved.`,
-            }),
+              userId: payload.userId,
+              onDiagnostic: options.onDiagnostic,
+            },
+          );
+          const consolidationOut = retriedConsolidation.result;
+          totalInputTokens +=
+            consolidationOut.inputTokens ??
+            estimateTokenCount(`${consolidationSystem}\n${consolidationContents}`);
+          totalOutputTokens +=
+            consolidationOut.outputTokens ?? estimateTokenCount(consolidationOut.text);
+
+          consolidation = validateAndNormalizeConsolidationPayload({
+            rawText: consolidationOut.text,
+            sections: completedSections,
+            documentTitle: payload.documentTitle,
+            config: payload.config,
+          });
+        } catch (consolidationErr) {
+          const msg =
+            consolidationErr instanceof Error
+              ? consolidationErr.message
+              : 'Consolidation pass could not be completed.';
+          warnings.add(
+            `Consolidation pass fell back to deterministic synthesis (${msg}). All validated section summaries were preserved.`,
+          );
+          consolidation = buildDeterministicFallbackConsolidation(
+            completedSections,
+            payload.documentTitle,
+            payload.config,
           );
         }
       }
-    }
 
-    const orderedResults: VerificationQuestionResult[] = targets.map((item) => ({
-      questionId: item.id,
-      kind: item.kind,
-      verification:
-        resultById.get(item.id) ??
-        buildVerificationFailureRecord({
-          documentName: payload.documentTitle,
-          citedPages: item.citedPages,
-          model,
-          reason: 'Verification did not return a record for this question. Original answer preserved.',
-        }),
-    }));
+      emitProgress({
+        stage: 'final_validation',
+        stepNumber: 4,
+        message: 'Auditing formula preservation and source page citations...',
+        sectionsCompleted: totalSections,
+        totalSections,
+      });
 
-    let verifiedCount = 0;
-    let needsReviewCount = 0;
-    let unsupportedCount = 0;
-    let failedCount = 0;
-    for (const r of orderedResults) {
-      switch (r.verification.status) {
-        case 'VERIFIED':
-          verifiedCount += 1;
-          break;
-        case 'NEEDS_REVIEW':
-          needsReviewCount += 1;
-          break;
-        case 'UNSUPPORTED':
-          unsupportedCount += 1;
-          break;
-        case 'VERIFICATION_FAILED':
-          failedCount += 1;
-          break;
-      }
-    }
+      const durationMs = Math.max(1, Date.now() - startedAt);
+      const metadata: SummaryGenerationMetadata = {
+        model,
+        format: payload.config.format,
+        length: payload.config.length,
+        targetSectionId: payload.config.targetSectionId,
+        stagesCompleted: [
+          'document_analysis',
+          'section_summarisation',
+          'consolidation',
+          'final_validation',
+        ],
+        sectionsDetected: plan.detectedSections.length,
+        sectionsProcessed: successfulSectionsCount,
+        sectionsOmitted: plan.omittedSections.length,
+        omittedSectionTitles: plan.omittedSections.map((s) => s.title),
+        omissionReason: plan.omissionReason,
+        formulaPreservation: {
+          sourceFormulasDetected: plan.sourceFormulaCandidates.length,
+          preservedCount: 0,
+          missingExpressions: [],
+          warnings: [],
+        },
+        warnings: Array.from(warnings),
+        inputTokens: totalInputTokens,
+        outputTokens: totalOutputTokens,
+        estimatedCostUsd: estimateGeminiCostUsd(model, totalInputTokens, totalOutputTokens),
+        durationMs,
+      };
 
-    if (batchesSucceeded > 0) {
-      ledger.recordVerificationSuccess({
-        requestId: crypto.randomUUID(),
-        userId: payload.userId,
+      const draftSummary: SummaryRecord = {
+        id: `sum-${requestId.slice(0, 8)}`,
+        ownerId: payload.userId,
+        title: `${payload.courseCode} ${formatSummaryFormatLabel(payload.config.format)} — ${payload.documentTitle}`,
+        documentId: payload.documentId,
+        sourceDocumentName: payload.documentTitle,
+        sourceFileName: payload.sourceFileName,
+        courseCode: payload.courseCode,
+        courseName: payload.courseName,
+        format: payload.config.format,
+        length: payload.config.length,
+        createdAt: new Date().toISOString(),
+        isDemonstrationData: false,
+        persistenceStatus: 'session_only',
+        overallStatus:
+          successfulSectionsCount < plan.sectionsToProcess.length || plan.omittedSections.length > 0
+            ? 'partial'
+            : 'completed',
+        consolidation,
+        sections: sectionOutputs,
+        metadata,
+      };
+
+      // STAGE 4: Final Validation
+      const finalizedSummary = validateAndFinalizeSummary({
+        summary: draftSummary,
+        plan,
+        extractablePageSet,
+        includeFormulas: payload.config.includeFormulas,
+      });
+
+      // Commit reservation ONLY after Stage 4 final validation succeeds
+      ledger.commitReservation(reservation.reservationId, {
+        requestId,
         model,
         inputTokens: totalInputTokens,
         outputTokens: totalOutputTokens,
       });
+
+      emitProgress({
+        stage: 'completed',
+        stepNumber: 5,
+        message: 'Smart summary validated and ready.',
+        sectionsCompleted: totalSections,
+        totalSections,
+      });
+
+      const sessionSummariesUsed = ledger.getUserSummaryCount(
+        payload.userId,
+        options.nowProvider?.(),
+      );
+      return {
+        summary: finalizedSummary,
+        metadata: finalizedSummary.metadata,
+        usage: {
+          sessionSummariesUsed,
+          maxMonthlySummaries: limits.maxMonthlySummaries,
+          remainingMonthlySummaries: Math.max(
+            0,
+            limits.maxMonthlySummaries - sessionSummariesUsed,
+          ),
+          sessionSpendUsd: ledger.getCurrentMonthSpendUsd(options.nowProvider?.()),
+          globalMonthlyCeilingUsd: spendingPolicy.monthlyCeilingUsd,
+          usageTrackingConnected: false,
+        },
+      };
+    } finally {
+      ledger.releaseReservation(reservation.reservationId);
     }
-
-    const overallStatus: VerificationResponse['overallStatus'] =
-      batchesSucceeded === 0 || failedCount === orderedResults.length
-        ? 'failed'
-        : failedCount > 0
-          ? 'partial_failure'
-          : 'completed';
-
-    return {
-      questionSetId: payload.questionSetId,
-      overallStatus,
-      failureReason:
-        failureMessages.size > 0 ? Array.from(failureMessages).join(' ') : undefined,
-      results: orderedResults,
-      metadata: {
-        model,
-        totalVerifiedAttempted: orderedResults.length,
-        verifiedCount,
-        needsReviewCount,
-        unsupportedCount,
-        failedCount,
-        inputTokens: totalInputTokens,
-        outputTokens: totalOutputTokens,
-        estimatedCostUsd: estimateGeminiCostUsd(model, totalInputTokens, totalOutputTokens),
-        durationMs: Math.max(1, Date.now() - startedAt),
-      },
-      usage: makeUsageSnapshot(),
-    };
   } finally {
     lockSet.delete(lockKey);
   }

@@ -4,10 +4,12 @@ import type {
   BackendHealthStatus,
   FreeUsageLimits,
   GlobalSpendingPolicy,
+  ServerUsageStatusResponse,
   ThemeMode,
   UserProfile,
 } from '../types/domain';
 import { validateProfileSettings } from '../utils/validation';
+import { ContactDetailsList } from '../components/ui/ContactInfo';
 
 interface SettingsPageProps {
   profile: UserProfile;
@@ -17,6 +19,7 @@ interface SettingsPageProps {
   limits: FreeUsageLimits;
   spendingPolicy: GlobalSpendingPolicy;
   backendHealth: BackendHealthStatus | null;
+  serverUsage?: ServerUsageStatusResponse | null;
 }
 
 type SettingsSection = 'profile' | 'theme' | 'account' | 'support';
@@ -29,6 +32,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   limits,
   spendingPolicy,
   backendHealth,
+  serverUsage,
 }) => {
   const [activeSection, setActiveSection] = useState<SettingsSection>('profile');
 
@@ -99,14 +103,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               type="button"
               onClick={() => setActiveSection(id)}
               aria-current={active ? 'page' : undefined}
-              className={`flex min-h-10 items-center gap-2 rounded-lg border px-3 py-2 text-left text-xs sm:text-sm font-medium transition-colors lg:border-transparent ${
+              className={`flex min-h-11 sm:min-h-10 items-center gap-2 rounded-lg border px-2.5 sm:px-3 py-2 text-left text-xs leading-snug sm:text-sm font-medium transition-colors lg:border-transparent ${
                 active
                   ? 'border-blue-200 bg-blue-50 text-blue-800 dark:border-blue-900/60 dark:bg-blue-950/60 dark:text-blue-300'
                   : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 lg:bg-transparent dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white lg:dark:bg-transparent'
               }`}
             >
               <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span className="truncate">{label}</span>
+              <span>{label}</span>
             </button>
           );
         })}
@@ -115,12 +119,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       {/* Active Settings Panel */}
       <div className="lg:col-span-8">
         {activeSection === 'profile' && (
-          <section className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+          <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
             <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-slate-50">
               Profile Settings
             </h2>
             <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-              Update your academic department and profile details for this Phase 1 session preview.
+              Update your academic department and profile details for this temporary browser session.
             </p>
 
             <form onSubmit={handleProfileSave} noValidate className="mt-6 space-y-4">
@@ -140,7 +144,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     setErrors((prev) => ({ ...prev, fullName: undefined }));
                     setSavedFeedback(false);
                   }}
-                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400"
+                  className="mt-1.5 min-h-11 sm:min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-base sm:text-sm text-slate-900 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400"
                 />
                 {errors.fullName && (
                   <p className="mt-1 text-xs text-red-600 dark:text-red-400">{errors.fullName}</p>
@@ -163,7 +167,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     setErrors((prev) => ({ ...prev, universityName: undefined }));
                     setSavedFeedback(false);
                   }}
-                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400"
+                  className="mt-1.5 min-h-11 sm:min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-base sm:text-sm text-slate-900 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400"
                 />
                 {errors.universityName && (
                   <p className="mt-1 text-xs text-red-600 dark:text-red-400">
@@ -189,7 +193,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       setErrors((prev) => ({ ...prev, faculty: undefined }));
                       setSavedFeedback(false);
                     }}
-                    className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400"
+                    className="mt-1.5 min-h-11 sm:min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-base sm:text-sm text-slate-900 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400"
                   />
                   {errors.faculty && (
                     <p className="mt-1 text-xs text-red-600 dark:text-red-400">{errors.faculty}</p>
@@ -212,7 +216,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       setErrors((prev) => ({ ...prev, department: undefined }));
                       setSavedFeedback(false);
                     }}
-                    className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400"
+                    className="mt-1.5 min-h-11 sm:min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-base sm:text-sm text-slate-900 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400"
                   />
                   {errors.department && (
                     <p className="mt-1 text-xs text-red-600 dark:text-red-400">
@@ -236,7 +240,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     setLevel(e.target.value);
                     setSavedFeedback(false);
                   }}
-                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400"
+                  className="mt-1.5 min-h-11 sm:min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-base sm:text-sm text-slate-900 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400"
                 >
                   <option value="100 Level">100 Level</option>
                   <option value="200 Level">200 Level</option>
@@ -260,7 +264,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <div className="pt-2">
                 <button
                   type="submit"
-                  className="min-h-10 rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500"
+                  className="min-h-11 sm:min-h-10 w-full sm:w-auto rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500"
                 >
                   Save Profile Changes
                 </button>
@@ -270,7 +274,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         )}
 
         {activeSection === 'theme' && (
-          <section className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+          <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
             <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-slate-50">
               Theme Preferences
             </h2>
@@ -332,26 +336,26 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
         {activeSection === 'account' && (
           <section className="space-y-6">
-            <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+            <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
               <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-slate-50">
                 Account & Integration Status
               </h2>
               <dl className="mt-4 divide-y divide-slate-200 text-sm dark:divide-slate-800">
-                <div className="flex flex-col gap-1 py-3 sm:flex-row sm:justify-between">
+                <div className="flex flex-col gap-1 py-3 sm:flex-row sm:justify-between sm:gap-4">
                   <dt className="text-slate-500 dark:text-slate-400">Preview Email</dt>
-                  <dd className="font-medium text-slate-900 dark:text-slate-100">
+                  <dd className="font-medium text-slate-900 break-all sm:break-normal dark:text-slate-100">
                     {profile.universityEmail}
                   </dd>
                 </div>
-                <div className="flex flex-col gap-1 py-3 sm:flex-row sm:justify-between">
+                <div className="flex flex-col gap-1 py-3 sm:flex-row sm:justify-between sm:gap-4">
                   <dt className="text-slate-500 dark:text-slate-400">Firebase Authentication</dt>
                   <dd className="font-medium text-amber-700 dark:text-amber-400">
                     {backendHealth?.firebaseAdminConfigured
                       ? 'Configured'
-                      : 'Not connected (Phase 1)'}
+                      : 'Not active yet (Public Beta)'}
                   </dd>
                 </div>
-                <div className="flex flex-col gap-1 py-3 sm:flex-row sm:justify-between">
+                <div className="flex flex-col gap-1 py-3 sm:flex-row sm:justify-between sm:gap-4">
                   <dt className="text-slate-500 dark:text-slate-400">Server-Side Gemini AI</dt>
                   <dd className="font-medium text-slate-900 dark:text-slate-100">
                     {backendHealth?.geminiConfigured
@@ -359,62 +363,86 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       : `API key missing on server (${backendHealth?.geminiModel ?? 'gemini-4-hydrogen'})`}
                   </dd>
                 </div>
-                <div className="flex flex-col gap-1 py-3 sm:flex-row sm:justify-between">
-                  <dt className="text-slate-500 dark:text-slate-400">Live Usage Metering</dt>
+                <div className="flex flex-col gap-1 py-3 sm:flex-row sm:justify-between sm:gap-4">
+                  <dt className="text-slate-500 dark:text-slate-400">Persistence &amp; Cloud Sync</dt>
                   <dd className="font-medium text-amber-700 dark:text-amber-400">
                     {backendHealth?.usageTrackingConnected
                       ? 'Active'
-                      : 'Session-scoped tracking (Firestore pending)'}
+                      : `Public Beta (Session-Only Persistence · ${serverUsage?.monthKey ?? 'UTC month'})`}
                   </dd>
                 </div>
               </dl>
             </div>
 
-            <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+            <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
               <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-50">
                 Configured Free Student Limits ({limits.planName})
               </h3>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                These thresholds are defined in server policy configuration and designed for administrator adjustment.
+                These thresholds are defined in server policy configuration and reset monthly in UTC.
               </p>
               <dl className="mt-4 divide-y divide-slate-200 text-sm dark:divide-slate-800">
-                <div className="flex justify-between py-2.5">
+                <div className="flex flex-col gap-0.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                   <dt className="text-slate-600 dark:text-slate-300">Monthly PDF uploads</dt>
                   <dd className="font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
                     {limits.maxMonthlyPdfUploads} / month
                   </dd>
                 </div>
-                <div className="flex justify-between py-2.5">
+                <div className="flex flex-col gap-0.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                   <dt className="text-slate-600 dark:text-slate-300">Monthly AI generations</dt>
                   <dd className="font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
-                    {limits.maxMonthlyGenerations} / month
+                    {serverUsage
+                      ? `${serverUsage.usage.generationsUsed} / ${limits.maxMonthlyGenerations} used · ${serverUsage.usage.generationsRemaining} left`
+                      : `${limits.maxMonthlyGenerations} / month`}
                   </dd>
                 </div>
-                <div className="flex justify-between py-2.5">
+                <div className="flex flex-col gap-0.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                   <dt className="text-slate-600 dark:text-slate-300">Monthly AI verifications</dt>
                   <dd className="font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
-                    {limits.maxMonthlyVerifications} / month
+                    {serverUsage
+                      ? `${serverUsage.usage.verificationsUsed} / ${limits.maxMonthlyVerifications} used · ${serverUsage.usage.verificationsRemaining} left`
+                      : `${limits.maxMonthlyVerifications} / month`}
                   </dd>
                 </div>
-                <div className="flex justify-between py-2.5">
+                <div className="flex flex-col gap-0.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                  <dt className="text-slate-600 dark:text-slate-300">Monthly smart summaries</dt>
+                  <dd className="font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
+                    {serverUsage
+                      ? `${serverUsage.usage.summariesUsed} / ${limits.maxMonthlySummaries} used · ${serverUsage.usage.summariesRemaining} left`
+                      : `${limits.maxMonthlySummaries} / month`}
+                  </dd>
+                </div>
+                <div className="flex flex-col gap-0.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                  <dt className="text-slate-600 dark:text-slate-300">Max sections per summary</dt>
+                  <dd className="font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
+                    {limits.maxSummarySections} max
+                  </dd>
+                </div>
+                <div className="flex flex-col gap-0.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                  <dt className="text-slate-600 dark:text-slate-300">Max summary output tokens</dt>
+                  <dd className="font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
+                    {limits.maxSummaryOutputTokens.toLocaleString()} tokens
+                  </dd>
+                </div>
+                <div className="flex flex-col gap-0.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                   <dt className="text-slate-600 dark:text-slate-300">OBJ questions per generation</dt>
                   <dd className="font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
                     {limits.maxObjQuestionsPerGeneration} max
                   </dd>
                 </div>
-                <div className="flex justify-between py-2.5">
+                <div className="flex flex-col gap-0.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                   <dt className="text-slate-600 dark:text-slate-300">Theory questions per generation</dt>
                   <dd className="font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
                     {limits.maxTheoryQuestionsPerGeneration} max
                   </dd>
                 </div>
-                <div className="flex justify-between py-2.5">
+                <div className="flex flex-col gap-0.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                   <dt className="text-slate-600 dark:text-slate-300">Saved question sets</dt>
                   <dd className="font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
                     {limits.maxSavedQuestionSets} max
                   </dd>
                 </div>
-                <div className="flex justify-between py-2.5">
+                <div className="flex flex-col gap-0.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                   <dt className="text-slate-600 dark:text-slate-300">Server rate limit</dt>
                   <dd className="font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
                     {spendingPolicy.perUserRequestsPerMinute} req / min
@@ -426,29 +454,29 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         )}
 
         {activeSection === 'support' && (
-          <section className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+          <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
             <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-slate-50">
               Help & Support
             </h2>
             <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-              Guidance for university students using ExamForge Phase 5.
+              Guidance for university students using the ExamForge Public Beta.
             </p>
 
             <div className="mt-6 space-y-5 border-t border-slate-200 pt-5 dark:border-slate-800">
               <div>
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  What is active in Phase 5?
+                  What is active in Public Beta?
                 </h3>
                 <p className="mt-1 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-                  Phase 5 adds on-demand Source Verification and Answer Reliability checks on top of PDF.js extraction and Gemini OBJ/Theory generation. Students can audit full sets or individual questions against extracted PDF pages, inspect evidence quotes, and review or apply proposed corrections without silently overwriting original answers.
+                  Students can upload text-based course PDFs, extract page-by-page text, generate grounded Objective (A–D) and Theory &amp; Essay questions, verify answers against extracted pages, and build downloadable Smart PDF Summaries across five study formats.
                 </p>
               </div>
               <div>
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  What connects in upcoming phases?
+                  How is my study data stored right now?
                 </h3>
                 <p className="mt-1 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-                  Persistent Firebase Authentication and Firestore cloud storage for uploaded course materials, student profiles, verification records, and saved question sets will connect in Phase 6.
+                  Persistence is currently session-only: uploaded PDFs and generated question sets or summaries do not persist permanently across browser reloads or server restarts, and server usage counters may reset when the backend restarts. Permanent student accounts and cloud synchronization are not available yet.
                 </p>
               </div>
               <div>
@@ -458,6 +486,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <p className="mt-1 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
                   ExamForge supports text-based course PDFs across Engineering, Computer Science, Law, Economics, Medical Sciences, and Humanities.
                 </p>
+              </div>
+              <div className="border-t border-slate-200 pt-5 dark:border-slate-800">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Contact Support
+                </h3>
+                <p className="mt-1 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
+                  Need assistance with ExamForge or institutional access? Reach out directly via phone or email.
+                </p>
+                <ContactDetailsList variant="directory" className="mt-3" />
               </div>
             </div>
           </section>
