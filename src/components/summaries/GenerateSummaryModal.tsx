@@ -21,6 +21,7 @@ import type {
   UserProfile,
 } from '../../types/domain';
 import { ExamApiError, generateSmartSummary } from '../../services/api/examApi';
+import { hasDocumentExtractableText } from '../../utils/authIsolation';
 import { formatCharacterCount, formatDurationMs } from '../../utils/formatters';
 import {
   detectDocumentSections,
@@ -34,6 +35,8 @@ interface GenerateSummaryModalProps {
   profile: UserProfile;
   limits: FreeUsageLimits;
   serverUsage?: ServerUsageStatusResponse | null;
+  isCloudSyncActive?: boolean;
+  onEnsureDocumentChunks?: (doc: DocumentRecord) => Promise<DocumentRecord>;
   onUsageRefresh?: () => void;
   onClose: () => void;
   onRequestUpload: () => void;
@@ -88,6 +91,8 @@ export const GenerateSummaryModal: React.FC<GenerateSummaryModalProps> = ({
   profile,
   limits,
   serverUsage,
+  isCloudSyncActive = false,
+  onEnsureDocumentChunks,
   onUsageRefresh,
   onClose,
   onRequestUpload,
@@ -95,14 +100,7 @@ export const GenerateSummaryModal: React.FC<GenerateSummaryModalProps> = ({
   onOpenSummary,
 }) => {
   const readyDocuments = useMemo(
-    () =>
-      documents.filter(
-        (doc) =>
-          doc.status === 'ready' &&
-          !doc.isDemonstrationData &&
-          Array.isArray(doc.pages) &&
-          doc.pages.some((p) => p.hasExtractableText),
-      ),
+    () => documents.filter((doc) => hasDocumentExtractableText(doc)),
     [documents],
   );
 
@@ -188,7 +186,7 @@ export const GenerateSummaryModal: React.FC<GenerateSummaryModalProps> = ({
       return;
     }
 
-    if (!selectedDocument || !selectedDocument.pages || selectedDocument.pages.length === 0) {
+    if (!selectedDocument) {
       setErrorMessage('Select an extracted PDF document to summarize.');
       return;
     }
@@ -200,15 +198,27 @@ export const GenerateSummaryModal: React.FC<GenerateSummaryModalProps> = ({
     setActiveWorkflowStep(1);
 
     try {
+      const hydratedDocument =
+        (!selectedDocument.pages || selectedDocument.pages.length === 0) && onEnsureDocumentChunks
+          ? await onEnsureDocumentChunks(selectedDocument)
+          : selectedDocument;
+
+      if (!hydratedDocument.pages || hydratedDocument.pages.length === 0) {
+        setErrorMessage('Extracted pages for this document could not be loaded.');
+        setStage('configure');
+        setActiveWorkflowStep(0);
+        return;
+      }
+
       const response = await generateSmartSummary(
         {
           userId: profile.id,
-          documentId: selectedDocument.id,
-          documentTitle: selectedDocument.name,
-          sourceFileName: selectedDocument.fileName,
-          courseCode: selectedDocument.courseCode,
-          courseName: selectedDocument.courseName,
-          pages: selectedDocument.pages,
+          documentId: hydratedDocument.id,
+          documentTitle: hydratedDocument.name,
+          sourceFileName: hydratedDocument.fileName,
+          courseCode: hydratedDocument.courseCode,
+          courseName: hydratedDocument.courseName,
+          pages: hydratedDocument.pages,
           config: {
             format,
             length,
@@ -355,15 +365,23 @@ export const GenerateSummaryModal: React.FC<GenerateSummaryModalProps> = ({
                     {selectedDocument && (
                       <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300">
                         <span className="font-mono font-medium text-slate-900 tabular-nums dark:text-slate-100">
-                          {selectedDocument.pages?.filter((p) => p.hasExtractableText).length ?? 0} extractable pages
+                          {selectedDocument.pages && selectedDocument.pages.length > 0
+                            ? `${selectedDocument.pages.filter((p) => p.hasExtractableText).length} extractable pages`
+                            : `${selectedDocument.pageCount} cloud pages`}
                         </span>
                         <span aria-hidden="true">·</span>
                         <span className="font-mono tabular-nums">
-                          {formatCharacterCount(selectedDocument.metadata?.extractedTextLength ?? 0)}
+                          {formatCharacterCount(
+                            selectedDocument.extractedTextLength ??
+                              selectedDocument.metadata?.extractedTextLength ??
+                              0,
+                          )}
                         </span>
                         <span aria-hidden="true">·</span>
                         <span className="font-mono tabular-nums">
-                          {detectedSections.length} detected section{detectedSections.length === 1 ? '' : 's'}
+                          {detectedSections.length > 0
+                            ? `${detectedSections.length} detected section${detectedSections.length === 1 ? '' : 's'}`
+                            : `${selectedDocument.sectionPlan?.length ?? 1} section chunk${(selectedDocument.sectionPlan?.length ?? 1) === 1 ? '' : 's'}`}
                         </span>
                       </div>
                     )}
@@ -615,7 +633,9 @@ export const GenerateSummaryModal: React.FC<GenerateSummaryModalProps> = ({
                       : 'Smart Summary Ready'}
                   </p>
                   <p className="mt-0.5 text-xs text-emerald-800 dark:text-emerald-300">
-                    Stored in this browser session ({result.usage.usageTrackingConnected ? 'Firestore synced' : 'Session Only · cleared on page reload'}).
+                    {isCloudSyncActive
+                      ? 'Saving automatically to your cloud summary library.'
+                      : 'Stored in this browser session (Session Only · cleared on page reload).'}
                   </p>
                 </div>
               </div>

@@ -14,7 +14,18 @@ import {
   resolveServerUserIdentity,
   type FirebaseTokenVerifier,
 } from './server/services/authContext';
-import { getFirebaseAdminReadiness } from './server/services/firebaseAdmin';
+import {
+  getFirebaseAdminReadiness,
+  getFirebaseCloudPersistenceClient,
+  getFirebaseFirestoreUsageClient,
+  getFirebaseTokenVerifier,
+  type FirebaseAdminSdkAdapter,
+} from './server/services/firebaseAdmin';
+import {
+  CloudPersistenceError,
+  FirestoreCloudPersistenceRepository,
+  type CloudPersistenceClientLike,
+} from './server/services/cloudPersistenceRepository';
 import {
   GeminiServiceError,
   generateObjQuestionsWithGemini,
@@ -30,6 +41,12 @@ import {
 } from './server/services/geminiService';
 import { SlidingWindowRateLimiter } from './server/services/rateLimiter';
 import { SessionUsageLedger, sessionUsageLedger } from './server/services/costTracker';
+import {
+  FirestoreUsageRepository,
+  UsagePersistenceError,
+  type FirestoreUsageClientLike,
+  type UsageRepository,
+} from './server/services/usageRepository';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -43,8 +60,13 @@ const isProduction =
 export interface CreateAppOptions {
   enableVite?: boolean;
   usageLedger?: SessionUsageLedger;
+  firestoreClient?: FirestoreUsageClientLike;
+  cloudPersistenceClient?: CloudPersistenceClientLike;
+  cloudPersistenceRepository?: FirestoreCloudPersistenceRepository;
+  usageRepository?: UsageRepository;
   env?: Record<string, string | undefined>;
   verifyFirebaseToken?: FirebaseTokenVerifier;
+  firebaseAdminSdk?: FirebaseAdminSdkAdapter;
   serviceOverrides?: {
     objInvoker?: GenerateObjExamOptions['invoker'];
     theoryInvoker?: GenerateObjExamOptions['invoker'];
@@ -64,6 +86,24 @@ function sendRouteError(res: Response, error: unknown, fallbackMessage: string):
       error: error.message,
       code: error.code,
       retryable: false,
+    });
+    return;
+  }
+
+  if (error instanceof CloudPersistenceError) {
+    res.status(error.httpStatus).json({
+      error: error.message,
+      code: error.code,
+      retryable: error.retryable,
+    });
+    return;
+  }
+
+  if (error instanceof UsagePersistenceError) {
+    res.status(error.httpStatus).json({
+      error: error.message,
+      code: error.code,
+      retryable: true,
     });
     return;
   }
@@ -134,8 +174,11 @@ export async function createExamForgeApp(options: CreateAppOptions = {}) {
           res.setHeader('Access-Control-Allow-Origin', origin);
           res.setHeader('Vary', 'Origin');
           res.setHeader('Access-Control-Allow-Credentials', 'true');
-          res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-          res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+          res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+          res.setHeader(
+            'Access-Control-Allow-Headers',
+            'Content-Type, Authorization, Idempotency-Key, X-Idempotency-Key',
+          );
         }
       }
       if (req.method === 'OPTIONS') {
@@ -160,25 +203,111 @@ export async function createExamForgeApp(options: CreateAppOptions = {}) {
 
   const generationLimiter = new SlidingWindowRateLimiter(initialRequestsPerMinute, 60_000);
 
+  // Eagerly attempt Firebase Admin initialization at startup without crashing when unconfigured
+  getFirebaseAdminReadiness({ env: envMap, sdk: options.firebaseAdminSdk });
+
+  const fsClient =
+    options.firestoreClient ??
+    getFirebaseFirestoreUsageClient({ env: envMap, sdk: options.firebaseAdminSdk });
+  const firestoreUsageRepo: UsageRepository | null =
+    options.usageRepository ??
+    (fsClient
+      ? new FirestoreUsageRepository(fsClient, {
+          nowProvider: options.serviceOverrides?.nowProvider,
+        })
+      : null);
+
+  const cloudFsClient =
+    options.cloudPersistenceClient ??
+    getFirebaseCloudPersistenceClient({ env: envMap, sdk: options.firebaseAdminSdk });
+  const cloudPersistenceRepo: FirestoreCloudPersistenceRepository | null =
+    options.cloudPersistenceRepository ??
+    (cloudFsClient
+      ? new FirestoreCloudPersistenceRepository(cloudFsClient, {
+          nowProvider: options.serviceOverrides?.nowProvider,
+        })
+      : null);
+
+  const isUsageTrackingConnected = async (): Promise<boolean> => {
+    if (!firestoreUsageRepo) return false;
+    if (typeof firestoreUsageRepo.verifyUsable === 'function') {
+      return firestoreUsageRepo.verifyUsable();
+    }
+    return true;
+  };
+
+  const isCloudPersistenceConnected = async (): Promise<boolean> => {
+    if (!cloudPersistenceRepo) return false;
+    return cloudPersistenceRepo.verifyUsable();
+  };
+
+  const extractIdempotencyKey = (req: Request): string | undefined => {
+    const headerVal = req.get('Idempotency-Key') ?? req.get('X-Idempotency-Key');
+    const raw =
+      typeof headerVal === 'string' && headerVal.trim()
+        ? headerVal
+        : typeof req.body?.requestId === 'string'
+          ? req.body.requestId
+          : undefined;
+    if (!raw) return undefined;
+    const trimmed = raw.trim();
+    return trimmed ? trimmed.slice(0, 128) : undefined;
+  };
+
+  const resolveAiUsageOptions = (
+    identity: Awaited<ReturnType<typeof resolveServerUserIdentity>>,
+    req: Request,
+  ) => {
+    const idempotencyKey = extractIdempotencyKey(req);
+    if (identity.isAuthenticated) {
+      if (!firestoreUsageRepo || identity.userId.startsWith('anon:')) {
+        throw new UsagePersistenceError(
+          'Persistent Firestore usage tracking is unavailable for authenticated accounts. Please retry shortly.',
+        );
+      }
+      return {
+        usageLedger: ledger,
+        usageRepository: firestoreUsageRepo,
+        verifiedUserId: identity.userId,
+        idempotencyKey,
+      };
+    }
+
+    return {
+      usageLedger: ledger,
+      verifiedUserId: identity.userId,
+      idempotencyKey,
+    };
+  };
+
   const resolveIdentityOrRespond = async (req: Request, res: Response) => {
+    const firebaseVerifier =
+      options.verifyFirebaseToken ??
+      getFirebaseTokenVerifier({ env: envMap, sdk: options.firebaseAdminSdk });
     return resolveServerUserIdentity(req, res, {
-      verifyFirebaseToken: options.verifyFirebaseToken,
+      verifyFirebaseToken: firebaseVerifier,
       allowedOrigins: [envMap.ALLOWED_ORIGIN, envMap.APP_URL],
     });
   };
 
-  app.get('/api/health', (_req, res) => {
+  app.get('/api/health', async (_req, res) => {
     try {
-      const firebaseAdmin = getFirebaseAdminReadiness();
+      const firebaseAdmin = getFirebaseAdminReadiness({
+        env: envMap,
+        sdk: options.firebaseAdminSdk,
+      });
       const limits = resolveLimits();
+      const usageTrackingConnected = await isUsageTrackingConnected();
+      const cloudPersistenceConnected = await isCloudPersistenceConnected();
       res.json({
         status: 'ok',
         phase: 6,
         geminiConfigured: isGeminiConfigured(),
         geminiModel: getConfiguredGeminiModel(),
         firebaseAdminConfigured: firebaseAdmin.configured,
-        persistenceMode: firebaseAdmin.persistenceMode,
-        usageTrackingConnected: false,
+        persistenceMode: cloudPersistenceConnected ? 'firebase_ready' : 'session_only',
+        cloudPersistenceConnected,
+        usageTrackingConnected,
         limitsSummary: {
           maxMonthlyVerifications: limits.maxMonthlyVerifications,
           maxMonthlySummaries: limits.maxMonthlySummaries,
@@ -201,12 +330,13 @@ export async function createExamForgeApp(options: CreateAppOptions = {}) {
     }
   });
 
-  app.get('/api/limits', (_req, res) => {
+  app.get('/api/limits', async (_req, res) => {
     try {
+      const usageTrackingConnected = await isUsageTrackingConnected();
       res.json({
         limits: resolveLimits(),
         spendingPolicy: resolveSpendingPolicy(),
-        usageTrackingConnected: false,
+        usageTrackingConnected,
       });
     } catch (error) {
       sendRouteError(res, error, 'Unable to read usage limits configuration.');
@@ -218,15 +348,51 @@ export async function createExamForgeApp(options: CreateAppOptions = {}) {
       const identity = await resolveIdentityOrRespond(req, res);
       const limits = resolveLimits();
       const spendingPolicy = resolveSpendingPolicy();
-      const firebaseAdmin = getFirebaseAdminReadiness();
+      const firebaseAdmin = getFirebaseAdminReadiness({
+        env: envMap,
+        sdk: options.firebaseAdminSdk,
+      });
       const now = options.serviceOverrides?.nowProvider?.();
-      const snapshot = ledger.getUserUsageSnapshot(identity.userId, now);
 
+      if (identity.isAuthenticated) {
+        if (!firestoreUsageRepo || identity.userId.startsWith('anon:')) {
+          throw new UsagePersistenceError(
+            'Persistent Firestore usage tracking is unavailable for authenticated accounts.',
+          );
+        }
+        const record = await firestoreUsageRepo.getMonthlyUsage(identity.userId, now);
+        const cloudPersistenceConnected = await isCloudPersistenceConnected();
+        res.json({
+          monthKey: record.monthKey,
+          authMode: identity.authMode,
+          isAuthenticated: true,
+          persistenceMode: cloudPersistenceConnected ? 'firebase_ready' : 'session_only',
+          firebaseConfigured: firebaseAdmin.configured,
+          usageTrackingConnected: true,
+          limits,
+          spendingPolicy,
+          usage: {
+            generationsUsed: record.generationsUsed,
+            generationsRemaining: Math.max(0, limits.maxMonthlyGenerations - record.generationsUsed),
+            verificationsUsed: record.verificationsUsed,
+            verificationsRemaining: Math.max(
+              0,
+              limits.maxMonthlyVerifications - record.verificationsUsed,
+            ),
+            summariesUsed: record.summariesUsed,
+            summariesRemaining: Math.max(0, limits.maxMonthlySummaries - record.summariesUsed),
+            spendUsd: record.spendUsd,
+          },
+        });
+        return;
+      }
+
+      const snapshot = ledger.getUserUsageSnapshot(identity.userId, now);
       res.json({
         monthKey: snapshot.monthKey,
         authMode: identity.authMode,
-        isAuthenticated: identity.isAuthenticated,
-        persistenceMode: firebaseAdmin.persistenceMode,
+        isAuthenticated: false,
+        persistenceMode: 'session_only',
         firebaseConfigured: firebaseAdmin.configured,
         usageTrackingConnected: false,
         limits,
@@ -251,7 +417,7 @@ export async function createExamForgeApp(options: CreateAppOptions = {}) {
 
   app.post('/api/documents/validate-upload', async (req, res) => {
     try {
-      await resolveIdentityOrRespond(req, res);
+      const identity = await resolveIdentityOrRespond(req, res);
       const limits = resolveLimits();
       const fileSizeBytes = Number(req.body?.fileSizeBytes ?? 0);
       const currentMonthlyUploads = Number(req.body?.currentMonthlyUploads ?? 0);
@@ -277,11 +443,14 @@ export async function createExamForgeApp(options: CreateAppOptions = {}) {
         return;
       }
 
+      const usageTrackingConnected = identity.isAuthenticated
+        ? await isUsageTrackingConnected()
+        : false;
       res.json({
         allowed: true,
         maxUploadFileSizeBytes: limits.maxUploadFileSizeBytes,
         remainingMonthlyUploads: Math.max(0, limits.maxMonthlyPdfUploads - currentMonthlyUploads),
-        usageTrackingConnected: false,
+        usageTrackingConnected,
       });
     } catch (error) {
       sendRouteError(res, error, 'Unable to validate upload policy.');
@@ -307,12 +476,12 @@ export async function createExamForgeApp(options: CreateAppOptions = {}) {
       }
 
       const requestedModel = resolveServerGeminiModel(req.body?.model);
+      const aiUsageOptions = resolveAiUsageOptions(identity, req);
       const result = await generateObjQuestionsWithGemini(req.body, {
         model: requestedModel,
         limits,
         spendingPolicy,
-        usageLedger: ledger,
-        verifiedUserId: identity.userId,
+        ...aiUsageOptions,
         invoker: options.serviceOverrides?.objInvoker,
         maxRetries: options.serviceOverrides?.maxRetries,
         retryBaseDelayMs: options.serviceOverrides?.retryBaseDelayMs,
@@ -344,12 +513,12 @@ export async function createExamForgeApp(options: CreateAppOptions = {}) {
       }
 
       const requestedModel = resolveServerGeminiModel(req.body?.model);
+      const aiUsageOptions = resolveAiUsageOptions(identity, req);
       const result = await generateTheoryQuestionsWithGemini(req.body, {
         model: requestedModel,
         limits,
         spendingPolicy,
-        usageLedger: ledger,
-        verifiedUserId: identity.userId,
+        ...aiUsageOptions,
         invoker: options.serviceOverrides?.theoryInvoker,
         maxRetries: options.serviceOverrides?.maxRetries,
         retryBaseDelayMs: options.serviceOverrides?.retryBaseDelayMs,
@@ -381,12 +550,12 @@ export async function createExamForgeApp(options: CreateAppOptions = {}) {
       }
 
       const requestedModel = resolveServerGeminiModel(req.body?.model);
+      const aiUsageOptions = resolveAiUsageOptions(identity, req);
       const result = await verifyQuestionsWithGemini(req.body, {
         model: requestedModel,
         limits,
         spendingPolicy,
-        usageLedger: ledger,
-        verifiedUserId: identity.userId,
+        ...aiUsageOptions,
         invoker: options.serviceOverrides?.verifyInvoker,
         maxRetries: options.serviceOverrides?.maxRetries,
         retryBaseDelayMs: options.serviceOverrides?.retryBaseDelayMs,
@@ -420,14 +589,14 @@ export async function createExamForgeApp(options: CreateAppOptions = {}) {
       }
 
       const requestedModel = resolveServerGeminiModel(req.body?.model);
+      const aiUsageOptions = resolveAiUsageOptions(identity, req);
 
       if (!wantsStream) {
         const result = await summarizePdfWithGemini(req.body, {
           model: requestedModel,
           limits,
           spendingPolicy,
-          usageLedger: ledger,
-          verifiedUserId: identity.userId,
+          ...aiUsageOptions,
           invoker: options.serviceOverrides?.summaryInvoker,
           consolidationInvoker: options.serviceOverrides?.summaryConsolidationInvoker,
           maxRetries: options.serviceOverrides?.maxRetries,
@@ -466,8 +635,7 @@ export async function createExamForgeApp(options: CreateAppOptions = {}) {
           model: requestedModel,
           limits,
           spendingPolicy,
-          usageLedger: ledger,
-          verifiedUserId: identity.userId,
+          ...aiUsageOptions,
           invoker: options.serviceOverrides?.summaryInvoker,
           consolidationInvoker: options.serviceOverrides?.summaryConsolidationInvoker,
           maxRetries: options.serviceOverrides?.maxRetries,
@@ -481,7 +649,14 @@ export async function createExamForgeApp(options: CreateAppOptions = {}) {
         writeSse('result', result);
         if (!res.writableEnded) res.end();
       } catch (streamError) {
-        if (streamError instanceof GeminiServiceError) {
+        if (streamError instanceof UsagePersistenceError) {
+          writeSse('error', {
+            error: streamError.message,
+            code: streamError.code,
+            status: streamError.httpStatus,
+            retryable: true,
+          });
+        } else if (streamError instanceof GeminiServiceError) {
           writeSse('error', {
             error: streamError.message,
             code: streamError.code,
@@ -513,6 +688,254 @@ export async function createExamForgeApp(options: CreateAppOptions = {}) {
       } else if (!res.writableEnded) {
         res.end();
       }
+    }
+  });
+
+  const requireAuthenticatedPersistence = async (req: Request, res: Response) => {
+    const identity = await resolveIdentityOrRespond(req, res);
+    if (!identity.isAuthenticated || identity.userId.startsWith('anon:')) {
+      throw new IdentityVerificationError(
+        'Sign in with an authenticated account to access cloud persistence.',
+        401,
+        'AUTHENTICATION_REQUIRED',
+      );
+    }
+    if (!cloudPersistenceRepo) {
+      throw new CloudPersistenceError(
+        'Cloud persistence is unavailable in this environment.',
+        503,
+        'PERSISTENCE_ERROR',
+        true,
+      );
+    }
+    return { identity, repo: cloudPersistenceRepo };
+  };
+
+  const parsePaginationQuery = (req: Request): { limit?: number; cursor?: string } => {
+    const rawLimit = req.query.limit;
+    let limit: number | undefined;
+    if (rawLimit !== undefined && rawLimit !== '') {
+      const parsed = Number(rawLimit);
+      if (!Number.isInteger(parsed) || parsed < 1) {
+        throw new CloudPersistenceError(
+          'Pagination limit must be a positive integer.',
+          400,
+          'VALIDATION_ERROR',
+          false,
+        );
+      }
+      limit = parsed;
+    }
+    const cursor = typeof req.query.cursor === 'string' && req.query.cursor.trim()
+      ? req.query.cursor.trim()
+      : undefined;
+    return { limit, cursor };
+  };
+
+  app.get('/api/persistence/documents', async (req, res) => {
+    try {
+      const { identity, repo } = await requireAuthenticatedPersistence(req, res);
+      const result = await repo.listDocuments(identity.userId, parsePaginationQuery(req));
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error, 'Unable to load saved documents.');
+    }
+  });
+
+  app.post('/api/persistence/documents', async (req, res) => {
+    try {
+      const { identity, repo } = await requireAuthenticatedPersistence(req, res);
+      const saved = await repo.saveDocumentWithChunks(identity.userId, req.body);
+      res.status(200).json(saved);
+    } catch (error) {
+      sendRouteError(res, error, 'Unable to save document to cloud persistence.');
+    }
+  });
+
+  app.get('/api/persistence/documents/:documentId', async (req, res) => {
+    try {
+      const { identity, repo } = await requireAuthenticatedPersistence(req, res);
+      const includeChunks = req.query.includeChunks !== 'false';
+      if (includeChunks) {
+        const result = await repo.getDocumentChunks(identity.userId, req.params.documentId);
+        res.status(200).json(result);
+        return;
+      }
+      const document = await repo.getDocument(identity.userId, req.params.documentId);
+      if (!document) {
+        res.status(404).json({ error: 'Document not found.', code: 'NOT_FOUND', retryable: false });
+        return;
+      }
+      res.status(200).json({ document });
+    } catch (error) {
+      sendRouteError(res, error, 'Unable to load document record.');
+    }
+  });
+
+  app.get('/api/persistence/documents/:documentId/chunks', async (req, res) => {
+    try {
+      const { identity, repo } = await requireAuthenticatedPersistence(req, res);
+      const result = await repo.getDocumentChunks(identity.userId, req.params.documentId);
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error, 'Unable to load extracted document text chunks.');
+    }
+  });
+
+  app.delete('/api/persistence/documents/:documentId', async (req, res) => {
+    try {
+      const { identity, repo } = await requireAuthenticatedPersistence(req, res);
+      const result = await repo.deleteDocument(identity.userId, req.params.documentId);
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error, 'Unable to delete document from cloud persistence.');
+    }
+  });
+
+  app.get('/api/persistence/question-sets', async (req, res) => {
+    try {
+      const { identity, repo } = await requireAuthenticatedPersistence(req, res);
+      const result = await repo.listQuestionSets(identity.userId, parsePaginationQuery(req));
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error, 'Unable to load saved question sets.');
+    }
+  });
+
+  app.post('/api/persistence/question-sets', async (req, res) => {
+    try {
+      const { identity, repo } = await requireAuthenticatedPersistence(req, res);
+      const questionSet = await repo.saveQuestionSet(identity.userId, req.body);
+      res.status(200).json({ questionSet });
+    } catch (error) {
+      sendRouteError(res, error, 'Unable to save question set to cloud persistence.');
+    }
+  });
+
+  app.get('/api/persistence/question-sets/:questionSetId', async (req, res) => {
+    try {
+      const { identity, repo } = await requireAuthenticatedPersistence(req, res);
+      const questionSet = await repo.getQuestionSet(identity.userId, req.params.questionSetId);
+      if (!questionSet) {
+        res.status(404).json({ error: 'Question set not found.', code: 'NOT_FOUND', retryable: false });
+        return;
+      }
+      res.status(200).json({ questionSet });
+    } catch (error) {
+      sendRouteError(res, error, 'Unable to load question set.');
+    }
+  });
+
+  app.delete('/api/persistence/question-sets/:questionSetId', async (req, res) => {
+    try {
+      const { identity, repo } = await requireAuthenticatedPersistence(req, res);
+      const result = await repo.deleteQuestionSet(identity.userId, req.params.questionSetId);
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error, 'Unable to delete question set from cloud persistence.');
+    }
+  });
+
+  app.get('/api/persistence/summaries', async (req, res) => {
+    try {
+      const { identity, repo } = await requireAuthenticatedPersistence(req, res);
+      const result = await repo.listSummaries(identity.userId, parsePaginationQuery(req));
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error, 'Unable to load saved smart summaries.');
+    }
+  });
+
+  app.post('/api/persistence/summaries', async (req, res) => {
+    try {
+      const { identity, repo } = await requireAuthenticatedPersistence(req, res);
+      const summary = await repo.saveSummary(identity.userId, req.body);
+      res.status(200).json({ summary });
+    } catch (error) {
+      sendRouteError(res, error, 'Unable to save smart summary to cloud persistence.');
+    }
+  });
+
+  app.get('/api/persistence/summaries/:summaryId', async (req, res) => {
+    try {
+      const { identity, repo } = await requireAuthenticatedPersistence(req, res);
+      const summary = await repo.getSummary(identity.userId, req.params.summaryId);
+      if (!summary) {
+        res.status(404).json({ error: 'Summary not found.', code: 'NOT_FOUND', retryable: false });
+        return;
+      }
+      res.status(200).json({ summary });
+    } catch (error) {
+      sendRouteError(res, error, 'Unable to load smart summary.');
+    }
+  });
+
+  app.delete('/api/persistence/summaries/:summaryId', async (req, res) => {
+    try {
+      const { identity, repo } = await requireAuthenticatedPersistence(req, res);
+      const result = await repo.deleteSummary(identity.userId, req.params.summaryId);
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error, 'Unable to delete smart summary from cloud persistence.');
+    }
+  });
+
+  app.get('/api/persistence/verifications', async (req, res) => {
+    try {
+      const { identity, repo } = await requireAuthenticatedPersistence(req, res);
+      const { limit, cursor } = parsePaginationQuery(req);
+      const questionSetId =
+        typeof req.query.questionSetId === 'string' && req.query.questionSetId.trim()
+          ? req.query.questionSetId.trim()
+          : undefined;
+      const result = await repo.listVerificationResults(identity.userId, {
+        questionSetId,
+        limit,
+        cursor,
+      });
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error, 'Unable to load verification history.');
+    }
+  });
+
+  app.post('/api/persistence/verifications', async (req, res) => {
+    try {
+      const { identity, repo } = await requireAuthenticatedPersistence(req, res);
+      const saved = await repo.saveVerificationResult(identity.userId, req.body);
+      res.status(200).json(saved);
+    } catch (error) {
+      sendRouteError(res, error, 'Unable to save verification result to cloud persistence.');
+    }
+  });
+
+  app.get('/api/persistence/verifications/:verificationId', async (req, res) => {
+    try {
+      const { identity, repo } = await requireAuthenticatedPersistence(req, res);
+      const record = await repo.getVerificationResult(
+        identity.userId,
+        req.params.verificationId,
+      );
+      if (!record) {
+        res.status(404).json({ error: 'Verification record not found.', code: 'NOT_FOUND', retryable: false });
+        return;
+      }
+      res.status(200).json({ record });
+    } catch (error) {
+      sendRouteError(res, error, 'Unable to load verification result.');
+    }
+  });
+
+  app.delete('/api/persistence/verifications/:verificationId', async (req, res) => {
+    try {
+      const { identity, repo } = await requireAuthenticatedPersistence(req, res);
+      const result = await repo.deleteVerificationResult(
+        identity.userId,
+        req.params.verificationId,
+      );
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error, 'Unable to delete verification result.');
     }
   });
 

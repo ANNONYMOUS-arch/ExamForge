@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   getUtcMonthKey,
   SessionUsageLedger,
@@ -30,22 +31,38 @@ export interface UsageReserveParams {
   kind: UsageQuotaKind;
   maxMonthlyLimit: number;
   estimatedCostUsd?: number;
+  idempotencyKey?: string;
   now?: Date;
 }
 
 export type UsageReserveResult =
-  | { allowed: true; record: ServerMonthlyUsageRecord }
+  | { allowed: true; record: ServerMonthlyUsageRecord; deduplicated?: boolean }
   | { allowed: false; reason: string; record: ServerMonthlyUsageRecord };
+
+export interface UsageCommitParams {
+  userId: string;
+  monthKey: string;
+  kind: UsageQuotaKind;
+  idempotencyKey?: string;
+  estimatedCostUsd?: number;
+  now?: Date;
+}
+
+export interface UsageReleaseParams {
+  userId: string;
+  monthKey: string;
+  kind: UsageQuotaKind;
+  idempotencyKey?: string;
+  estimatedCostUsd?: number;
+}
 
 export interface UsageRepository {
   getMonthlyUsage(userId: string, now?: Date): Promise<ServerMonthlyUsageRecord>;
   reserveAndCommit(params: UsageReserveParams): Promise<UsageReserveResult>;
-  releaseCommitted(params: {
-    userId: string;
-    monthKey: string;
-    kind: UsageQuotaKind;
-    estimatedCostUsd?: number;
-  }): Promise<void>;
+  commitReserved?(params: UsageCommitParams): Promise<ServerMonthlyUsageRecord>;
+  releaseCommitted(params: UsageReleaseParams): Promise<void>;
+  verifyUsable?(): Promise<boolean>;
+  markUnusable?(): void;
 }
 
 export interface FirestoreDocRefLike<T = Record<string, unknown>> {
@@ -70,8 +87,18 @@ export interface FirestoreTransactionLike {
 }
 
 export interface FirestoreUsageClientLike {
-  doc(collectionPath: string, docId: string): FirestoreDocRefLike<ServerMonthlyUsageRecord>;
+  doc(collectionPath: string, docId: string): FirestoreDocRefLike<any>;
   runTransaction<T>(fn: (tx: FirestoreTransactionLike) => Promise<T>): Promise<T>;
+  verifyConnection?(): Promise<boolean>;
+}
+
+interface FirestoreIdempotencyRecord {
+  userId: string;
+  monthKey: string;
+  kind: UsageQuotaKind;
+  status: 'reserved' | 'committed' | 'released';
+  estimatedCostUsd: number;
+  updatedAt: string;
 }
 
 function getKindField(
@@ -98,7 +125,50 @@ function formatQuotaExceededMessage(kind: UsageQuotaKind, limit: number): string
   }
 }
 
+function sanitizePersistenceErrorMessage(raw: string): string {
+  return raw
+    .replace(/AIza[0-9A-Za-z\-_]{20,}/g, '[REDACTED_KEY]')
+    .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, '[REDACTED_PRIVATE_KEY]')
+    .replace(/[\r\n]+/g, ' ')
+    .trim()
+    .slice(0, 240);
+}
+
+function normalizeNonNegativeInt(value: unknown): number {
+  const num = Number(value ?? 0);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.floor(num);
+}
+
+function normalizeNonNegativeCost(value: unknown): number {
+  const num = Number(value ?? 0);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Number(num.toFixed(6));
+}
+
+function normalizeIdempotencyKey(rawKey?: string): string | null {
+  if (typeof rawKey !== 'string') return null;
+  const trimmed = rawKey.trim();
+  if (!trimmed) return null;
+  return trimmed.slice(0, 128);
+}
+
+function encodeSafeSegment(raw: string): string {
+  if (/^[A-Za-z0-9:_-]+$/.test(raw)) {
+    return raw;
+  }
+  const safePrefix = raw.replace(/[^A-Za-z0-9:_-]/g, '_').slice(0, 64);
+  const hash = crypto.createHash('sha256').update(raw).digest('hex').slice(0, 12);
+  return `${safePrefix}_${hash}`;
+}
+
 export class InMemoryUsageRepository implements UsageRepository {
+  private readonly processedKeys = new Map<
+    string,
+    { status: 'reserved' | 'committed' | 'released'; reservationId?: string }
+  >();
+
   constructor(
     private readonly ledger: SessionUsageLedger = sessionUsageLedger,
     private readonly nowProvider: () => Date = () => new Date(),
@@ -120,6 +190,23 @@ export class InMemoryUsageRepository implements UsageRepository {
 
   async reserveAndCommit(params: UsageReserveParams): Promise<UsageReserveResult> {
     const targetNow = params.now ?? this.nowProvider();
+    const monthKey = getUtcMonthKey(targetNow);
+    const idempotencyKey = normalizeIdempotencyKey(params.idempotencyKey);
+    const scopedKey = idempotencyKey
+      ? `${params.userId}:${monthKey}:${params.kind}:${idempotencyKey}`
+      : null;
+
+    if (scopedKey) {
+      const existing = this.processedKeys.get(scopedKey);
+      if (existing && (existing.status === 'reserved' || existing.status === 'committed')) {
+        return {
+          allowed: true,
+          deduplicated: true,
+          record: await this.getMonthlyUsage(params.userId, targetNow),
+        };
+      }
+    }
+
     const reservation = this.ledger.reserveQuota(
       params.kind,
       params.userId,
@@ -141,10 +228,22 @@ export class InMemoryUsageRepository implements UsageRepository {
       outputTokens: 0,
     });
 
+    if (scopedKey) {
+      this.processedKeys.set(scopedKey, {
+        status: 'committed',
+        reservationId: reservation.reservation.reservationId,
+      });
+    }
+
     return {
       allowed: true,
+      deduplicated: false,
       record: await this.getMonthlyUsage(params.userId, targetNow),
     };
+  }
+
+  async commitReserved(params: UsageCommitParams): Promise<ServerMonthlyUsageRecord> {
+    return this.getMonthlyUsage(params.userId, params.now);
   }
 
   async releaseCommitted(): Promise<void> {
@@ -153,25 +252,48 @@ export class InMemoryUsageRepository implements UsageRepository {
 }
 
 /**
- * Firestore-backed transactional monthly usage repository (ready for live Firebase Admin/Client SDK wiring).
+ * Firestore-backed transactional monthly usage repository.
  * Enforces UTC calendar-month partitioning (`usageRecords/${userId}_${monthKey}`), atomic
- * check-and-increment transactions to block concurrent limit bypasses, and strict error propagation.
+ * check-and-increment transactions to block concurrent limit bypasses, per-request idempotency
+ * deduplication, and strict error propagation (no silent fallback to session memory).
  */
 export class FirestoreUsageRepository implements UsageRepository {
   private readonly collectionPath: string;
+  private readonly requestsCollectionPath: string;
   private readonly nowProvider: () => Date;
+  private cachedUsable: { value: boolean; checkedAtMs: number } | null = null;
+  private pendingVerifyPromise: Promise<boolean> | null = null;
 
   constructor(
     private readonly firestore: FirestoreUsageClientLike,
-    options: { collectionPath?: string; nowProvider?: () => Date } = {},
+    options: {
+      collectionPath?: string;
+      requestsCollectionPath?: string;
+      nowProvider?: () => Date;
+    } = {},
   ) {
     this.collectionPath = options.collectionPath ?? 'usageRecords';
+    this.requestsCollectionPath = options.requestsCollectionPath ?? 'usageRequests';
     this.nowProvider = options.nowProvider ?? (() => new Date());
   }
 
+  private assertValidUserId(userId: string): string {
+    if (typeof userId !== 'string') {
+      throw new UsagePersistenceError('Authenticated userId is required for Firestore usage tracking.');
+    }
+    const trimmed = userId.trim();
+    if (!trimmed || trimmed.length > 256 || trimmed.includes('..') || /[\0\r\n]/.test(trimmed)) {
+      throw new UsagePersistenceError('Invalid userId for Firestore usage tracking.');
+    }
+    return trimmed;
+  }
+
   private buildDocId(userId: string, monthKey: string): string {
-    const safeUserId = userId.replace(/[^A-Za-z0-9:_-]/g, '_');
-    return `${safeUserId}_${monthKey}`;
+    return `${encodeSafeSegment(userId)}_${monthKey}`;
+  }
+
+  private buildIdempotencyDocId(userId: string, monthKey: string, idempotencyKey: string): string {
+    return `${encodeSafeSegment(userId)}_${monthKey}_${encodeSafeSegment(idempotencyKey)}`;
   }
 
   private emptyRecord(userId: string, monthKey: string, now: Date): ServerMonthlyUsageRecord {
@@ -186,65 +308,135 @@ export class FirestoreUsageRepository implements UsageRepository {
     };
   }
 
-  async getMonthlyUsage(userId: string, now?: Date): Promise<ServerMonthlyUsageRecord> {
-    if (!userId.trim()) {
-      throw new UsagePersistenceError('Authenticated userId is required to read monthly usage.');
+  private normalizeExistingRecord(
+    userId: string,
+    monthKey: string,
+    data: Partial<ServerMonthlyUsageRecord>,
+    fallbackNow: Date,
+  ): ServerMonthlyUsageRecord {
+    return {
+      userId,
+      monthKey,
+      generationsUsed: normalizeNonNegativeInt(data.generationsUsed),
+      verificationsUsed: normalizeNonNegativeInt(data.verificationsUsed),
+      summariesUsed: normalizeNonNegativeInt(data.summariesUsed),
+      spendUsd: normalizeNonNegativeCost(data.spendUsd),
+      updatedAt:
+        typeof data.updatedAt === 'string' && data.updatedAt.trim()
+          ? data.updatedAt
+          : fallbackNow.toISOString(),
+    };
+  }
+
+  markUnusable(): void {
+    this.cachedUsable = { value: false, checkedAtMs: Date.now() };
+  }
+
+  async verifyUsable(): Promise<boolean> {
+    const nowMs = Date.now();
+    if (this.cachedUsable) {
+      const ttlMs = this.cachedUsable.value ? 30_000 : 10_000;
+      if (nowMs - this.cachedUsable.checkedAtMs < ttlMs) {
+        return this.cachedUsable.value;
+      }
     }
+
+    if (this.pendingVerifyPromise) {
+      return this.pendingVerifyPromise;
+    }
+
+    this.pendingVerifyPromise = (async () => {
+      try {
+        let ok = false;
+        if (typeof this.firestore.verifyConnection === 'function') {
+          ok = await this.firestore.verifyConnection();
+        } else {
+          const probeRef = this.firestore.doc(this.collectionPath, '__healthcheck__');
+          await this.firestore.runTransaction(async (tx) => {
+            await tx.get(probeRef);
+            return true;
+          });
+          ok = true;
+        }
+        this.cachedUsable = { value: Boolean(ok), checkedAtMs: Date.now() };
+        return Boolean(ok);
+      } catch {
+        this.cachedUsable = { value: false, checkedAtMs: Date.now() };
+        return false;
+      } finally {
+        this.pendingVerifyPromise = null;
+      }
+    })();
+
+    return this.pendingVerifyPromise;
+  }
+
+  async getMonthlyUsage(userId: string, now?: Date): Promise<ServerMonthlyUsageRecord> {
+    const validUserId = this.assertValidUserId(userId);
     const targetNow = now ?? this.nowProvider();
     const monthKey = getUtcMonthKey(targetNow);
-    const ref = this.firestore.doc(this.collectionPath, this.buildDocId(userId, monthKey));
+    const ref = this.firestore.doc(this.collectionPath, this.buildDocId(validUserId, monthKey));
 
     try {
-      return await this.firestore.runTransaction(async (tx) => {
+      const record = await this.firestore.runTransaction(async (tx) => {
         const snap = await tx.get(ref);
         if (!snap.exists || !snap.data()) {
-          return this.emptyRecord(userId, monthKey, targetNow);
+          return this.emptyRecord(validUserId, monthKey, targetNow);
         }
-        const existing = snap.data()!;
-        return {
-          userId,
-          monthKey,
-          generationsUsed: Number(existing.generationsUsed ?? 0),
-          verificationsUsed: Number(existing.verificationsUsed ?? 0),
-          summariesUsed: Number(existing.summariesUsed ?? 0),
-          spendUsd: Number(existing.spendUsd ?? 0),
-          updatedAt: existing.updatedAt || targetNow.toISOString(),
-        };
+        return this.normalizeExistingRecord(validUserId, monthKey, snap.data()!, targetNow);
       });
+      this.cachedUsable = { value: true, checkedAtMs: Date.now() };
+      return record;
     } catch (error) {
+      this.markUnusable();
       if (error instanceof UsagePersistenceError) throw error;
+      const msg = error instanceof Error ? sanitizePersistenceErrorMessage(error.message) : '';
       throw new UsagePersistenceError(
-        error instanceof Error
-          ? `Unable to load usage ledger from Firestore: ${error.message}`
+        msg
+          ? `Unable to load usage ledger from Firestore: ${msg}`
           : 'Unable to load usage ledger from Firestore.',
       );
     }
   }
 
   async reserveAndCommit(params: UsageReserveParams): Promise<UsageReserveResult> {
-    if (!params.userId.trim()) {
-      throw new UsagePersistenceError('Authenticated userId is required to reserve monthly quota.');
-    }
+    const validUserId = this.assertValidUserId(params.userId);
     const targetNow = params.now ?? this.nowProvider();
     const monthKey = getUtcMonthKey(targetNow);
-    const ref = this.firestore.doc(this.collectionPath, this.buildDocId(params.userId, monthKey));
+    const usageRef = this.firestore.doc(
+      this.collectionPath,
+      this.buildDocId(validUserId, monthKey),
+    );
+    const idempotencyKey = normalizeIdempotencyKey(params.idempotencyKey);
+    const reqRef = idempotencyKey
+      ? (this.firestore.doc(
+          this.requestsCollectionPath,
+          this.buildIdempotencyDocId(validUserId, monthKey, idempotencyKey),
+        ) as FirestoreDocRefLike<FirestoreIdempotencyRecord>)
+      : null;
     const field = getKindField(params.kind);
+    const reservedCost = normalizeNonNegativeCost(params.estimatedCostUsd);
 
     try {
-      return await this.firestore.runTransaction(async (tx) => {
-        const snap = await tx.get(ref);
+      const result = await this.firestore.runTransaction(async (tx): Promise<UsageReserveResult> => {
+        const snap = await tx.get(usageRef);
+        const reqSnap = reqRef ? await tx.get<FirestoreIdempotencyRecord>(reqRef) : null;
+
         const current =
           snap.exists && snap.data()
-            ? {
-                userId: params.userId,
-                monthKey,
-                generationsUsed: Number(snap.data()!.generationsUsed ?? 0),
-                verificationsUsed: Number(snap.data()!.verificationsUsed ?? 0),
-                summariesUsed: Number(snap.data()!.summariesUsed ?? 0),
-                spendUsd: Number(snap.data()!.spendUsd ?? 0),
-                updatedAt: snap.data()!.updatedAt || targetNow.toISOString(),
-              }
-            : this.emptyRecord(params.userId, monthKey, targetNow);
+            ? this.normalizeExistingRecord(validUserId, monthKey, snap.data()!, targetNow)
+            : this.emptyRecord(validUserId, monthKey, targetNow);
+
+        if (reqSnap?.exists && reqSnap.data()) {
+          const existingReq = reqSnap.data()!;
+          if (existingReq.status === 'reserved' || existingReq.status === 'committed') {
+            return {
+              allowed: true,
+              deduplicated: true,
+              record: current,
+            };
+          }
+        }
 
         const currentCount = current[field];
         if (currentCount >= params.maxMonthlyLimit) {
@@ -258,65 +450,188 @@ export class FirestoreUsageRepository implements UsageRepository {
         const updated: ServerMonthlyUsageRecord = {
           ...current,
           [field]: currentCount + 1,
-          spendUsd: Number(
-            (current.spendUsd + Math.max(0, params.estimatedCostUsd ?? 0)).toFixed(6),
-          ),
+          spendUsd: Number((current.spendUsd + reservedCost).toFixed(6)),
           updatedAt: targetNow.toISOString(),
         };
 
-        tx.set(ref, updated, { merge: true });
+        tx.set(usageRef, updated, { merge: true });
+        if (reqRef) {
+          tx.set(
+            reqRef,
+            {
+              userId: validUserId,
+              monthKey,
+              kind: params.kind,
+              status: 'reserved',
+              estimatedCostUsd: reservedCost,
+              updatedAt: targetNow.toISOString(),
+            },
+            { merge: true },
+          );
+        }
+
         return {
           allowed: true,
+          deduplicated: false,
           record: updated,
         };
       });
+      this.cachedUsable = { value: true, checkedAtMs: Date.now() };
+      return result;
     } catch (error) {
+      this.markUnusable();
       if (error instanceof UsagePersistenceError) throw error;
+      const msg = error instanceof Error ? sanitizePersistenceErrorMessage(error.message) : '';
       throw new UsagePersistenceError(
-        error instanceof Error
-          ? `Failed to update Firestore usage quota transactionally: ${error.message}`
+        msg
+          ? `Failed to update Firestore usage quota transactionally: ${msg}`
           : 'Failed to update Firestore usage quota transactionally.',
       );
     }
   }
 
-  async releaseCommitted(params: {
-    userId: string;
-    monthKey: string;
-    kind: UsageQuotaKind;
-    estimatedCostUsd?: number;
-  }): Promise<void> {
-    const ref = this.firestore.doc(
+  async commitReserved(params: UsageCommitParams): Promise<ServerMonthlyUsageRecord> {
+    const validUserId = this.assertValidUserId(params.userId);
+    const targetNow = params.now ?? this.nowProvider();
+    const usageRef = this.firestore.doc(
       this.collectionPath,
-      this.buildDocId(params.userId, params.monthKey),
+      this.buildDocId(validUserId, params.monthKey),
     );
-    const field = getKindField(params.kind);
-    const now = this.nowProvider();
+    const idempotencyKey = normalizeIdempotencyKey(params.idempotencyKey);
+    const reqRef = idempotencyKey
+      ? (this.firestore.doc(
+          this.requestsCollectionPath,
+          this.buildIdempotencyDocId(validUserId, params.monthKey, idempotencyKey),
+        ) as FirestoreDocRefLike<FirestoreIdempotencyRecord>)
+      : null;
+    const actualCost = normalizeNonNegativeCost(params.estimatedCostUsd);
 
     try {
-      await this.firestore.runTransaction(async (tx) => {
-        const snap = await tx.get(ref);
-        if (!snap.exists || !snap.data()) return;
-        const current = snap.data()!;
-        const currentCount = Number(current[field] ?? 0);
-        if (currentCount <= 0) return;
+      const record = await this.firestore.runTransaction(async (tx) => {
+        const snap = await tx.get(usageRef);
+        const reqSnap = reqRef ? await tx.get<FirestoreIdempotencyRecord>(reqRef) : null;
+
+        const current =
+          snap.exists && snap.data()
+            ? this.normalizeExistingRecord(validUserId, params.monthKey, snap.data()!, targetNow)
+            : this.emptyRecord(validUserId, params.monthKey, targetNow);
+
+        if (reqSnap?.exists && reqSnap.data()?.status === 'committed') {
+          return current;
+        }
+
+        const previouslyReservedCost = normalizeNonNegativeCost(
+          reqSnap?.exists ? reqSnap.data()?.estimatedCostUsd : 0,
+        );
+        const costDelta = Number(Math.max(0, actualCost - previouslyReservedCost).toFixed(6));
 
         const updated: ServerMonthlyUsageRecord = {
           ...current,
-          userId: params.userId,
-          monthKey: params.monthKey,
+          spendUsd: Number((current.spendUsd + costDelta).toFixed(6)),
+          updatedAt: targetNow.toISOString(),
+        };
+
+        tx.set(usageRef, updated, { merge: true });
+        if (reqRef) {
+          tx.set(
+            reqRef,
+            {
+              userId: validUserId,
+              monthKey: params.monthKey,
+              kind: params.kind,
+              status: 'committed',
+              estimatedCostUsd: Math.max(actualCost, previouslyReservedCost),
+              updatedAt: targetNow.toISOString(),
+            },
+            { merge: true },
+          );
+        }
+
+        return updated;
+      });
+      this.cachedUsable = { value: true, checkedAtMs: Date.now() };
+      return record;
+    } catch (error) {
+      this.markUnusable();
+      if (error instanceof UsagePersistenceError) throw error;
+      const msg = error instanceof Error ? sanitizePersistenceErrorMessage(error.message) : '';
+      throw new UsagePersistenceError(
+        msg
+          ? `Failed to finalize Firestore usage spend transactionally: ${msg}`
+          : 'Failed to finalize Firestore usage spend transactionally.',
+      );
+    }
+  }
+
+  async releaseCommitted(params: UsageReleaseParams): Promise<void> {
+    const validUserId = this.assertValidUserId(params.userId);
+    const usageRef = this.firestore.doc(
+      this.collectionPath,
+      this.buildDocId(validUserId, params.monthKey),
+    );
+    const idempotencyKey = normalizeIdempotencyKey(params.idempotencyKey);
+    const reqRef = idempotencyKey
+      ? (this.firestore.doc(
+          this.requestsCollectionPath,
+          this.buildIdempotencyDocId(validUserId, params.monthKey, idempotencyKey),
+        ) as FirestoreDocRefLike<FirestoreIdempotencyRecord>)
+      : null;
+    const field = getKindField(params.kind);
+    const now = this.nowProvider();
+    const costToSubtract = normalizeNonNegativeCost(params.estimatedCostUsd);
+
+    try {
+      await this.firestore.runTransaction(async (tx) => {
+        const snap = await tx.get(usageRef);
+        const reqSnap = reqRef ? await tx.get<FirestoreIdempotencyRecord>(reqRef) : null;
+
+        if (reqRef && reqSnap?.exists && reqSnap.data()) {
+          const reqStatus = reqSnap.data()!.status;
+          if (reqStatus !== 'reserved') {
+            return;
+          }
+        }
+
+        if (!snap.exists || !snap.data()) return;
+        const current = this.normalizeExistingRecord(validUserId, params.monthKey, snap.data()!, now);
+        const currentCount = current[field];
+        if (currentCount <= 0) return;
+
+        const reservedCost =
+          reqSnap?.exists && reqSnap.data()
+            ? normalizeNonNegativeCost(reqSnap.data()!.estimatedCostUsd)
+            : costToSubtract;
+
+        const updated: ServerMonthlyUsageRecord = {
+          ...current,
           [field]: Math.max(0, currentCount - 1),
-          spendUsd: Number(
-            Math.max(0, Number(current.spendUsd ?? 0) - Math.max(0, params.estimatedCostUsd ?? 0)).toFixed(6),
-          ),
+          spendUsd: Number(Math.max(0, current.spendUsd - reservedCost).toFixed(6)),
           updatedAt: now.toISOString(),
         };
-        tx.set(ref, updated, { merge: true });
+        tx.set(usageRef, updated, { merge: true });
+
+        if (reqRef) {
+          tx.set(
+            reqRef,
+            {
+              userId: validUserId,
+              monthKey: params.monthKey,
+              kind: params.kind,
+              status: 'released',
+              estimatedCostUsd: 0,
+              updatedAt: now.toISOString(),
+            },
+            { merge: true },
+          );
+        }
       });
+      this.cachedUsable = { value: true, checkedAtMs: Date.now() };
     } catch (error) {
+      this.markUnusable();
+      const msg = error instanceof Error ? sanitizePersistenceErrorMessage(error.message) : '';
       throw new UsagePersistenceError(
-        error instanceof Error
-          ? `Failed to release Firestore usage slot after failed request: ${error.message}`
+        msg
+          ? `Failed to release Firestore usage slot after failed request: ${msg}`
           : 'Failed to release Firestore usage slot after failed request.',
       );
     }

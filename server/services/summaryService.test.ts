@@ -861,3 +861,198 @@ test('aborts remaining Stage 2 sections cleanly on 429 RATE_LIMITED without leav
   assert.ok(result.summary.sections[2].statusNote?.includes('Skipped remaining section'));
 });
 
+test('passes all >12 detected formulas to their respective sections without 12-formula truncation', async () => {
+  const section1Formulas = Array.from({ length: 8 }, (_, idx) => `E${idx + 1} = m${idx + 1} × c²`);
+  const section2Formulas = [
+    ...Array.from({ length: 5 }, (_, idx) => `P${idx + 1} = V${idx + 1} ÷ t${idx + 1}`),
+    'C₁V₁/n₁ = C₂V₂/n₂',
+    'C1V1/n1 = C2V2/n2',
+  ];
+
+  const pages: ExtractedPdfPage[] = [
+    {
+      pageNumber: 1,
+      text: [
+        'Chapter 1: Mechanics and Energy Equations',
+        ...section1Formulas.map((expr) => `Relation ${expr} applies to rigid bodies.`),
+      ].join('\n'),
+      characterCount: 380,
+      wordCount: 60,
+      hasExtractableText: true,
+    },
+    {
+      pageNumber: 2,
+      text: [
+        'Chapter 2: Stoichiometry and Solution Dilutions',
+        ...section2Formulas.map((expr) => `Equation ${expr} governs solution concentrations.`),
+      ].join('\n'),
+      characterCount: 380,
+      wordCount: 60,
+      hasExtractableText: true,
+    },
+  ];
+
+  const capturedPrompts: string[] = [];
+  const result = await summarizePdfWithGemini(
+    {
+      ...makeBaseSummaryRequest('detailed'),
+      pages,
+    },
+    {
+      usageLedger: new SessionUsageLedger(),
+      invoker: async ({ contents }) => {
+        capturedPrompts.push(contents);
+        if (contents.includes('VALIDATED SECTION SUMMARIES')) {
+          return { text: makeConsolidationJson('Mechanics & Stoichiometry') };
+        }
+        const isChapter1 = contents.includes('Chapter 1');
+        const formulasForSection = isChapter1 ? section1Formulas : section2Formulas;
+        return {
+          text: JSON.stringify({
+            heading: isChapter1
+              ? 'Chapter 1: Mechanics and Energy Equations'
+              : 'Chapter 2: Stoichiometry and Solution Dilutions',
+            pageNumbers: isChapter1 ? [1] : [2],
+            sectionOverview: 'Grounded scientific overview.',
+            importantExplanations: [
+              isChapter1
+                ? 'Relation E1 = m1 × c² applies to rigid bodies.'
+                : 'Equation C₁V₁/n₁ = C₂V₂/n₂ governs solution concentrations.',
+            ],
+            keyPoints: ['Preserved all section equations.'],
+            formulas: formulasForSection.map((expression, i) => ({
+              name: `Formula ${i + 1}`,
+              expression,
+              meaning: 'Source relation.',
+              pageNumbers: isChapter1 ? [1] : [2],
+            })),
+            sourceEvidenceExcerpts: [
+              isChapter1
+                ? 'Relation E1 = m1 × c² applies to rigid bodies.'
+                : 'Equation C₁V₁/n₁ = C₂V₂/n₂ governs solution concentrations.',
+            ],
+            insufficientContent: false,
+          }),
+        };
+      },
+    },
+  );
+
+  assert.equal(capturedPrompts.length, 3);
+  const ch1Prompt = capturedPrompts[0];
+  const ch2Prompt = capturedPrompts[1];
+
+  // Chapter 1 prompt receives ONLY Chapter 1's 8 formulas
+  for (const expr of section1Formulas) {
+    assert.ok(ch1Prompt.includes(expr), `Chapter 1 prompt should include ${expr}`);
+  }
+  assert.ok(!ch1Prompt.includes('C₁V₁/n₁ = C₂V₂/n₂'));
+  assert.ok(!ch1Prompt.includes('P1 = V1 ÷ t1'));
+
+  // Chapter 2 prompt receives ALL 7 of Chapter 2's formulas including formulas #14 and #15 overall
+  for (const expr of section2Formulas) {
+    assert.ok(ch2Prompt.includes(expr), `Chapter 2 prompt should include ${expr}`);
+  }
+  assert.ok(!ch2Prompt.includes('E1 = m1 × c²'));
+
+  assert.equal(result.metadata.formulaPreservation.sourceFormulasDetected, 15);
+  assert.equal(result.metadata.formulaPreservation.preservedCount, 15);
+  assert.deepEqual(result.metadata.formulaPreservation.missingExpressions, []);
+});
+
+test('omits formula-preservation prompts and DETECTED EQUATIONS when includeFormulas is false', async () => {
+  const capturedSystemInstructions: string[] = [];
+  const capturedPrompts: string[] = [];
+
+  const req = makeBaseSummaryRequest('revision_notes');
+  req.config.includeFormulas = false;
+
+  const result = await summarizePdfWithGemini(req, {
+    usageLedger: new SessionUsageLedger(),
+    invoker: async ({ systemInstruction, contents }) => {
+      if (!contents.includes('VALIDATED SECTION SUMMARIES')) {
+        capturedSystemInstructions.push(systemInstruction);
+        capturedPrompts.push(contents);
+      }
+      if (contents.includes('VALIDATED SECTION SUMMARIES')) {
+        return { text: makeConsolidationJson() };
+      }
+      const isChapter1 = contents.includes('Chapter 1');
+      return {
+        text: makeSectionJson({
+          heading: isChapter1
+            ? 'Chapter 1: Enzyme Kinetics and Michaelis-Menten Model'
+            : 'Chapter 2: Enzyme Inhibition Mechanisms',
+          pageNumbers: isChapter1 ? [1] : [2],
+          excerpt: isChapter1
+            ? 'Enzymes accelerate biochemical reactions by lowering the activation energy barrier without altering equilibrium.'
+            : 'Competitive inhibitors bind reversibly to the active site and increase the apparent Km without changing Vmax.',
+        }),
+      };
+    },
+  });
+
+  assert.equal(capturedPrompts.length, 2);
+  for (const prompt of capturedPrompts) {
+    assert.ok(!prompt.includes('DETECTED EQUATIONS IN THIS SECTION'));
+  }
+  for (const sys of capturedSystemInstructions) {
+    assert.ok(sys.includes('includeFormulas=false'));
+    assert.ok(!sys.includes('Retain original symbols, subscripts'));
+  }
+  assert.deepEqual(result.summary.sections[0].formulas, []);
+  assert.deepEqual(result.summary.sections[1].formulas, []);
+  assert.deepEqual(result.metadata.formulaPreservation.warnings, []);
+});
+
+for (const format of [
+  'quick',
+  'detailed',
+  'chapter_by_chapter',
+  'revision_notes',
+  'simplified',
+] as const) {
+  test(`delivers formula-preservation system instructions and section formulas consistently for ${format} format`, async () => {
+    let seenSystemInstruction = '';
+    let seenPrompt = '';
+
+    await summarizePdfWithGemini(
+      {
+        ...makeBaseSummaryRequest(format),
+        pages: [
+          {
+            pageNumber: 1,
+            text: 'Chapter 1: Titration Law\nUse dilution law C₁V₁/n₁ = C₂V₂/n₂ and ideal gas law PV = nRT.',
+            characterCount: 95,
+            wordCount: 16,
+            hasExtractableText: true,
+          },
+        ],
+      },
+      {
+        usageLedger: new SessionUsageLedger(),
+        invoker: async ({ systemInstruction, contents }) => {
+          seenSystemInstruction = systemInstruction;
+          seenPrompt = contents;
+          return {
+            text: makeSectionJson({
+              heading: 'Chapter 1: Titration Law',
+              pageNumbers: [1],
+              excerpt: 'Use dilution law C₁V₁/n₁ = C₂V₂/n₂ and ideal gas law PV = nRT.',
+              formulaExpr: 'C₁V₁/n₁ = C₂V₂/n₂',
+            }),
+          };
+        },
+      },
+    );
+
+    assert.ok(
+      seenSystemInstruction.includes('Retain original symbols, subscripts (₀–₉), superscripts (⁰–⁹)'),
+    );
+    assert.ok(seenPrompt.includes('DETECTED EQUATIONS IN THIS SECTION'));
+    assert.ok(seenPrompt.includes('C₁V₁/n₁ = C₂V₂/n₂'));
+    assert.ok(seenPrompt.includes('PV = nRT'));
+  });
+}
+
+

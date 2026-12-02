@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Eye,
   FileText,
+  Loader2,
   RotateCcw,
   Search,
   ShieldAlert,
@@ -17,6 +18,12 @@ import { formatAcademicDate } from '../utils/formatters';
 interface QuestionLibraryPageProps {
   questionSets: QuestionSet[];
   limits: FreeUsageLimits;
+  isAuthenticated?: boolean;
+  isCloudSyncActive?: boolean;
+  isLoadingCloud?: boolean;
+  hasMore?: boolean;
+  isLoadingMore?: boolean;
+  onLoadMore?: () => void;
   onOpenQuestionSet: (set: QuestionSet) => void;
   onOpenGenerateModal: () => void;
   onOpenGenerateTheoryModal: () => void;
@@ -27,6 +34,12 @@ interface QuestionLibraryPageProps {
 export const QuestionLibraryPage: React.FC<QuestionLibraryPageProps> = ({
   questionSets,
   limits,
+  isAuthenticated = false,
+  isCloudSyncActive = false,
+  isLoadingCloud = false,
+  hasMore = false,
+  isLoadingMore = false,
+  onLoadMore,
   onOpenQuestionSet,
   onOpenGenerateModal,
   onOpenGenerateTheoryModal,
@@ -90,8 +103,16 @@ export const QuestionLibraryPage: React.FC<QuestionLibraryPageProps> = ({
   return (
     <div className="space-y-6">
       <DemoNoticeBanner
-        title="Question Library · Session-Only Persistence"
-        description="Generated OBJ and Theory sets stay available in your active browser session only (cleared on reload) until cloud sync activates in a future update, while sample demonstration sets remain labelled."
+        title={
+          isAuthenticated && isCloudSyncActive
+            ? 'Question Library · Cloud Sync Active'
+            : 'Question Library · Session-Only Persistence'
+        }
+        description={
+          isAuthenticated && isCloudSyncActive
+            ? 'Generated OBJ sets, Theory sets, model answers, and verification results are saved automatically to your private Firestore account across sessions and devices.'
+            : 'Generated OBJ and theory sets stay available in your active browser session only (cleared on reload) until cloud sync is active, while sample demonstration sets remain labelled.'
+        }
       />
 
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -133,7 +154,17 @@ export const QuestionLibraryPage: React.FC<QuestionLibraryPageProps> = ({
         </div>
       </div>
 
-      {filteredSets.length === 0 ? (
+      {isLoadingCloud && questionSets.length === 0 ? (
+        <div className="rounded-xl border border-slate-200 bg-white px-6 py-14 text-center dark:border-slate-800 dark:bg-slate-900">
+          <Loader2
+            className="mx-auto h-7 w-7 animate-spin text-blue-700 dark:text-blue-400"
+            aria-hidden="true"
+          />
+          <p className="mt-3 text-sm font-medium text-slate-700 dark:text-slate-300">
+            Loading your saved question sets from cloud...
+          </p>
+        </div>
+      ) : filteredSets.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-14 text-center dark:border-slate-700 dark:bg-slate-900">
           <BookOpen
             className="mx-auto h-9 w-9 text-slate-400 dark:text-slate-500"
@@ -149,7 +180,7 @@ export const QuestionLibraryPage: React.FC<QuestionLibraryPageProps> = ({
               ? 'Generated OBJ and theory sets saved from course PDFs will appear here.'
               : 'Adjust your search query to view saved sets.'}
           </p>
-          {questionSets.length === 0 && (
+          {!isAuthenticated && questionSets.length === 0 && (
             <button
               type="button"
               onClick={onRestoreDemoQuestionSets}
@@ -188,7 +219,13 @@ export const QuestionLibraryPage: React.FC<QuestionLibraryPageProps> = ({
                       </p>
                       <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                         <span className="font-mono">{set.courseCode}</span> · {set.courseName} ·{' '}
-                        <span className="font-medium text-slate-700 dark:text-slate-300">
+                        <span
+                          className={`font-medium ${
+                            set.persistenceStatus === 'firestore_saved'
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
                           {set.persistenceStatus === 'firestore_saved'
                             ? 'Saved in Firestore'
                             : set.isDemonstrationData || set.persistenceStatus === 'demonstration'
@@ -249,7 +286,12 @@ export const QuestionLibraryPage: React.FC<QuestionLibraryPageProps> = ({
                     {set.name}
                   </p>
                   <p className="mt-0.5 text-xs text-slate-500 break-words dark:text-slate-400">
-                    Source: {set.sourceDocumentName}
+                    Source: {set.sourceDocumentName} ·{' '}
+                    {set.persistenceStatus === 'firestore_saved'
+                      ? 'Saved in Firestore'
+                      : set.isDemonstrationData || set.persistenceStatus === 'demonstration'
+                        ? 'Demo Set'
+                        : 'Session Only'}
                   </p>
                   <p className="mt-1 font-mono text-xs text-slate-600 tabular-nums dark:text-slate-300">
                     {set.objCount} OBJ · {set.theoryCount} Theory · {formatAcademicDate(set.dateGenerated)}
@@ -279,6 +321,20 @@ export const QuestionLibraryPage: React.FC<QuestionLibraryPageProps> = ({
               </li>
             ))}
           </ul>
+
+          {hasMore && onLoadMore && (
+            <div className="border-t border-slate-200 bg-slate-50 px-4 py-3 text-center dark:border-slate-800 dark:bg-slate-950/60">
+              <button
+                type="button"
+                onClick={onLoadMore}
+                disabled={isLoadingMore}
+                className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+              >
+                {isLoadingMore && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                <span>{isLoadingMore ? 'Loading more...' : 'Load More Question Sets'}</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>

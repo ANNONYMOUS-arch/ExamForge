@@ -21,6 +21,7 @@ import type {
   UserProfile,
 } from '../../types/domain';
 import { ExamApiError, generateObjectiveExam } from '../../services/api/examApi';
+import { hasDocumentExtractableText } from '../../utils/authIsolation';
 import { formatCharacterCount, formatDurationMs } from '../../utils/formatters';
 import { validateExamGenerationConfig } from '../../utils/validation';
 
@@ -31,6 +32,8 @@ interface GenerateObjModalProps {
   profile: UserProfile;
   limits: FreeUsageLimits;
   serverUsage?: ServerUsageStatusResponse | null;
+  isCloudSyncActive?: boolean;
+  onEnsureDocumentChunks?: (doc: DocumentRecord) => Promise<DocumentRecord>;
   onUsageRefresh?: () => void;
   onClose: () => void;
   onRequestUpload: () => void;
@@ -51,6 +54,8 @@ export const GenerateObjModal: React.FC<GenerateObjModalProps> = ({
   profile,
   limits,
   serverUsage,
+  isCloudSyncActive = false,
+  onEnsureDocumentChunks,
   onUsageRefresh,
   onClose,
   onRequestUpload,
@@ -58,14 +63,7 @@ export const GenerateObjModal: React.FC<GenerateObjModalProps> = ({
   onLaunchExam,
 }) => {
   const readyDocuments = useMemo(
-    () =>
-      documents.filter(
-        (doc) =>
-          doc.status === 'ready' &&
-          !doc.isDemonstrationData &&
-          Array.isArray(doc.pages) &&
-          doc.pages.some((p) => p.hasExtractableText),
-      ),
+    () => documents.filter((doc) => hasDocumentExtractableText(doc)),
     [documents],
   );
 
@@ -133,19 +131,8 @@ export const GenerateObjModal: React.FC<GenerateObjModalProps> = ({
       return;
     }
 
-    const validation = validateExamGenerationConfig({
-      documentId: selectedDocument?.id ?? '',
-      hasExtractedPages: Boolean(selectedDocument?.pages?.length),
-      questionCount,
-      maxObjQuestionsPerGeneration: limits.maxObjQuestionsPerGeneration,
-    });
-
-    if (!validation.isValid || !selectedDocument || !selectedDocument.pages) {
-      setErrorMessage(
-        validation.errors.documentId ??
-          validation.errors.questionCount ??
-          'Select an extracted PDF document to continue.',
-      );
+    if (!selectedDocument) {
+      setErrorMessage('Select an extracted PDF document to continue.');
       return;
     }
 
@@ -159,14 +146,38 @@ export const GenerateObjModal: React.FC<GenerateObjModalProps> = ({
     }, 500);
 
     try {
+      const hydratedDocument =
+        (!selectedDocument.pages || selectedDocument.pages.length === 0) && onEnsureDocumentChunks
+          ? await onEnsureDocumentChunks(selectedDocument)
+          : selectedDocument;
+
+      const validation = validateExamGenerationConfig({
+        documentId: hydratedDocument.id,
+        hasExtractedPages: Boolean(hydratedDocument.pages?.length),
+        questionCount,
+        maxObjQuestionsPerGeneration: limits.maxObjQuestionsPerGeneration,
+      });
+
+      if (!validation.isValid || !hydratedDocument.pages) {
+        clearTimeout(stepTimer);
+        setErrorMessage(
+          validation.errors.documentId ??
+            validation.errors.questionCount ??
+            'Extracted pages for this document could not be loaded.',
+        );
+        setStage('configure');
+        setActiveWorkflowStep(0);
+        return;
+      }
+
       const response = await generateObjectiveExam({
         userId: profile.id,
-        documentId: selectedDocument.id,
-        documentTitle: selectedDocument.name,
-        courseCode: selectedDocument.courseCode,
-        courseName: selectedDocument.courseName,
-        pages: selectedDocument.pages,
-        sectionPlan: selectedDocument.sectionPlan,
+        documentId: hydratedDocument.id,
+        documentTitle: hydratedDocument.name,
+        courseCode: hydratedDocument.courseCode,
+        courseName: hydratedDocument.courseName,
+        pages: hydratedDocument.pages,
+        sectionPlan: hydratedDocument.sectionPlan,
         config: {
           questionCount,
           difficulty,
@@ -306,11 +317,17 @@ export const GenerateObjModal: React.FC<GenerateObjModalProps> = ({
                     {selectedDocument && (
                       <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300">
                         <span className="font-mono font-medium text-slate-900 tabular-nums dark:text-slate-100">
-                          {selectedDocument.pages?.filter((p) => p.hasExtractableText).length ?? 0} extractable pages
+                          {selectedDocument.pages && selectedDocument.pages.length > 0
+                            ? `${selectedDocument.pages.filter((p) => p.hasExtractableText).length} extractable pages`
+                            : `${selectedDocument.pageCount} cloud pages`}
                         </span>
                         <span aria-hidden="true">·</span>
                         <span className="font-mono tabular-nums">
-                          {formatCharacterCount(selectedDocument.metadata?.extractedTextLength ?? 0)}
+                          {formatCharacterCount(
+                            selectedDocument.extractedTextLength ??
+                              selectedDocument.metadata?.extractedTextLength ??
+                              0,
+                          )}
                         </span>
                         <span aria-hidden="true">·</span>
                         <span className="font-mono tabular-nums">
@@ -495,7 +512,9 @@ export const GenerateObjModal: React.FC<GenerateObjModalProps> = ({
                     {generationResult.questionSet.objCount === 1 ? '' : 's'}
                   </p>
                   <p className="mt-0.5 text-xs text-emerald-800 dark:text-emerald-300">
-                    Stored in your current browser session ({generationResult.usage.usageTrackingConnected ? 'Firestore synced' : 'Session Only · cleared on reload'}).
+                    {isCloudSyncActive
+                      ? 'Saving automatically to your cloud question library.'
+                      : 'Stored in your current browser session (Session Only · cleared on reload).'}
                   </p>
                 </div>
               </div>

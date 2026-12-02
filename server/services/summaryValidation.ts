@@ -62,6 +62,7 @@ export interface DocumentAnalysisPlan {
   omittedSections: SummarySectionDescriptor[];
   omissionReason?: string;
   sourceFormulaCandidates: string[];
+  sectionFormulaCandidates: Record<string, string[]>;
 }
 
 function stripMarkdownJsonFence(rawText: string): string {
@@ -317,17 +318,41 @@ export function analyzeDocumentStructureForSummary(input: {
     }
   }
 
+  const pageFormulaMap = new Map<number, string[]>();
   const formulaSet = new Set<string>();
   const sourceFormulaCandidates: string[] = [];
   for (const page of input.pages) {
     if (!targetPageSet.has(page.pageNumber) || !page.hasExtractableText) continue;
-    for (const candidate of extractFormulaCandidates(page.text)) {
+    const pageCandidates = extractFormulaCandidates(page.text);
+    pageFormulaMap.set(page.pageNumber, pageCandidates);
+    for (const candidate of pageCandidates) {
       const key = candidate.replace(/\s+/g, '').toLowerCase();
       if (!formulaSet.has(key)) {
         formulaSet.add(key);
         sourceFormulaCandidates.push(candidate);
       }
     }
+  }
+
+  const sectionFormulaCandidates: Record<string, string[]> = {};
+  for (const sec of sectionsToProcess) {
+    if (!input.config.includeFormulas) {
+      sectionFormulaCandidates[sec.sectionId] = [];
+      continue;
+    }
+    const secSeen = new Set<string>();
+    const secList: string[] = [];
+    for (const pNum of sec.pageNumbers) {
+      const candidates = pageFormulaMap.get(pNum) ?? [];
+      for (const candidate of candidates) {
+        const key = candidate.replace(/\s+/g, '').toLowerCase();
+        if (!secSeen.has(key)) {
+          secSeen.add(key);
+          secList.push(candidate);
+        }
+      }
+    }
+    sectionFormulaCandidates[sec.sectionId] = secList;
   }
 
   return {
@@ -338,6 +363,7 @@ export function analyzeDocumentStructureForSummary(input: {
       omittedSections,
       omissionReason,
       sourceFormulaCandidates,
+      sectionFormulaCandidates,
     },
   };
 }

@@ -17,6 +17,22 @@ import {
   DEFAULT_FREE_USAGE_LIMITS,
   DEFAULT_GLOBAL_SPENDING_POLICY,
 } from '../../config/usagePolicy';
+import { firebaseAuthService } from '../firebase/authService';
+
+export type ApiAuthTokenProvider = (forceRefresh?: boolean) => Promise<string | null>;
+
+const DEFAULT_TOKEN_PROVIDER: ApiAuthTokenProvider = (forceRefresh = false) =>
+  firebaseAuthService.getCurrentIdToken(forceRefresh);
+
+let activeAuthTokenProvider: ApiAuthTokenProvider = DEFAULT_TOKEN_PROVIDER;
+
+export function setApiAuthTokenProvider(provider: ApiAuthTokenProvider | null): void {
+  activeAuthTokenProvider = provider ?? DEFAULT_TOKEN_PROVIDER;
+}
+
+export function resetApiAuthTokenProvider(): void {
+  activeAuthTokenProvider = DEFAULT_TOKEN_PROVIDER;
+}
 
 export class ExamApiError extends Error {
   constructor(
@@ -32,7 +48,7 @@ export class ExamApiError extends Error {
 
 export function resolveApiUrl(
   endpointPath: string,
-  configuredBaseUrl: string | undefined = import.meta.env?.VITE_API_BASE_URL,
+  configuredBaseUrl: string | undefined = (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL,
 ): string {
   const normalizedPath = endpointPath.startsWith('/') ? endpointPath : `/${endpointPath}`;
   const trimmedBase = configuredBaseUrl?.trim().replace(/\/+$/, '') ?? '';
@@ -50,6 +66,98 @@ export function resolveApiUrl(
   }
 }
 
+async function resolveAuthHeaderMap(
+  forceRefresh = false,
+): Promise<Record<string, string>> {
+  let token: string | null = null;
+  try {
+    token = await activeAuthTokenProvider(forceRefresh);
+  } catch {
+    throw new ExamApiError(
+      'Unable to verify your login session. Please sign in again.',
+      401,
+      'TOKEN_RETRIEVAL_FAILED',
+      false,
+    );
+  }
+
+  if (token === null) {
+    return {};
+  }
+
+  const trimmed = typeof token === 'string' ? token.trim() : '';
+  if (!trimmed) {
+    throw new ExamApiError(
+      'Unable to verify your login session. Please sign in again.',
+      401,
+      'TOKEN_RETRIEVAL_FAILED',
+      false,
+    );
+  }
+
+  return {
+    Authorization: `Bearer ${trimmed}`,
+  };
+}
+
+export async function fetchWithDynamicFirebaseAuth(
+  endpointPath: string,
+  init: RequestInit = {},
+): Promise<{ response: Response; usedBearerAuth: boolean }> {
+  const authHeaders = await resolveAuthHeaderMap(false);
+  const usedBearerAuth = Boolean(authHeaders.Authorization);
+  const buildInit = (extraHeaders: Record<string, string>): RequestInit => {
+    const baseHeaders =
+      init.headers && !(init.headers instanceof Headers) && !Array.isArray(init.headers)
+        ? (init.headers as Record<string, string>)
+        : {};
+    return {
+      ...init,
+      credentials: init.credentials ?? 'include',
+      headers: {
+        ...baseHeaders,
+        ...extraHeaders,
+      },
+    };
+  };
+
+  let response: Response;
+  try {
+    response = await fetch(resolveApiUrl(endpointPath), buildInit(authHeaders));
+  } catch {
+    throw new ExamApiError(
+      'Unable to reach the ExamForge server. Verify your connection and retry.',
+      0,
+      'NETWORK_ERROR',
+      true,
+    );
+  }
+
+  if (response.status === 401 && usedBearerAuth) {
+    const refreshedHeaders = await resolveAuthHeaderMap(true);
+    if (!refreshedHeaders.Authorization) {
+      throw new ExamApiError(
+        'Unable to verify your login session. Please sign in again.',
+        401,
+        'TOKEN_RETRIEVAL_FAILED',
+        false,
+      );
+    }
+    try {
+      response = await fetch(resolveApiUrl(endpointPath), buildInit(refreshedHeaders));
+    } catch {
+      throw new ExamApiError(
+        'Unable to reach the ExamForge server. Verify your connection and retry.',
+        0,
+        'NETWORK_ERROR',
+        true,
+      );
+    }
+  }
+
+  return { response, usedBearerAuth };
+}
+
 export async function fetchBackendHealth(): Promise<BackendHealthStatus | null> {
   try {
     const response = await fetch(resolveApiUrl('/api/health'), { credentials: 'include' });
@@ -62,10 +170,16 @@ export async function fetchBackendHealth(): Promise<BackendHealthStatus | null> 
 
 export async function fetchServerUsage(): Promise<ServerUsageStatusResponse | null> {
   try {
-    const response = await fetch(resolveApiUrl('/api/usage'), { credentials: 'include' });
+    const { response } = await fetchWithDynamicFirebaseAuth('/api/usage', {
+      method: 'GET',
+      credentials: 'include',
+    });
     if (!response.ok) return null;
     return (await response.json()) as ServerUsageStatusResponse;
-  } catch {
+  } catch (error) {
+    if (error instanceof ExamApiError && error.code === 'TOKEN_RETRIEVAL_FAILED') {
+      throw error;
+    }
     return null;
   }
 }
@@ -99,7 +213,7 @@ export async function validateUploadWithServerPolicy(input: {
   currentMonthlyUploads: number;
 }): Promise<{ allowed: boolean; error?: string }> {
   try {
-    const response = await fetch(resolveApiUrl('/api/documents/validate-upload'), {
+    const { response } = await fetchWithDynamicFirebaseAuth('/api/documents/validate-upload', {
       method: 'POST',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
@@ -113,7 +227,10 @@ export async function validateUploadWithServerPolicy(input: {
       };
     }
     return { allowed: true };
-  } catch {
+  } catch (error) {
+    if (error instanceof ExamApiError && error.code === 'TOKEN_RETRIEVAL_FAILED') {
+      throw error;
+    }
     // Allow local policy check to govern if offline/unavailable without faking tracking
     return { allowed: true };
   }
@@ -150,25 +267,15 @@ export async function generateSmartSummary(
     return postGenerationRequest<SummaryGenerationResponse>('/api/summaries/generate', payload);
   }
 
-  let response: Response;
-  try {
-    response = await fetch(resolveApiUrl('/api/summaries/generate'), {
-      method: 'POST',
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'text/event-stream, application/json',
-      },
-      body: JSON.stringify(payload),
-    });
-  } catch {
-    throw new ExamApiError(
-      'Unable to reach the ExamForge server. Verify your connection and retry.',
-      0,
-      'NETWORK_ERROR',
-      true,
-    );
-  }
+  const { response } = await fetchWithDynamicFirebaseAuth('/api/summaries/generate', {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream, application/json',
+    },
+    body: JSON.stringify(payload),
+  });
 
   const contentType = response.headers.get('content-type') ?? '';
   if (!response.ok || !contentType.includes('text/event-stream') || !response.body) {
@@ -283,22 +390,12 @@ async function postGenerationRequest<TResponse>(
   url: string,
   payload: unknown,
 ): Promise<TResponse> {
-  let response: Response;
-  try {
-    response = await fetch(resolveApiUrl(url), {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-  } catch {
-    throw new ExamApiError(
-      'Unable to reach the ExamForge server. Verify your connection and retry.',
-      0,
-      'NETWORK_ERROR',
-      true,
-    );
-  }
+  const { response } = await fetchWithDynamicFirebaseAuth(url, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
 
   let parsedBody: unknown = null;
   try {

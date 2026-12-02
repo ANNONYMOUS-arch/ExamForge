@@ -18,6 +18,8 @@ interface DashboardPageProps {
   questionSets: QuestionSet[];
   recentActivity: ActivityEntry[];
   limits: FreeUsageLimits;
+  isAuthenticated?: boolean;
+  isCloudSyncActive?: boolean;
   onNavigate: (to: AppRoute) => void;
   onOpenUploadModal: () => void;
   onOpenGenerateModal: (docId?: string) => void;
@@ -32,6 +34,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   questionSets,
   recentActivity,
   limits,
+  isAuthenticated = false,
+  isCloudSyncActive = false,
   onNavigate,
   onOpenUploadModal,
   onOpenGenerateModal,
@@ -47,8 +51,16 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   return (
     <div className="space-y-8">
       <DemoNoticeBanner
-        title="Public Beta · Session-Only Study Workspace"
-        description="Upload a text-based PDF to extract pages, generate OBJ or Theory questions, verify answers against extracted pages, or create Smart PDF Summaries. Uploaded PDFs and generated materials do not persist permanently across reloads or server restarts, usage counters may reset when the server restarts, and permanent accounts or cloud synchronization are not yet available."
+        title={
+          isAuthenticated && isCloudSyncActive
+            ? 'Authenticated Study Workspace · Cloud Sync Active'
+            : 'Public Beta · Session-Only Study Workspace'
+        }
+        description={
+          isAuthenticated && isCloudSyncActive
+            ? 'Upload a text-based PDF to extract pages, generate OBJ or Theory questions, verify answers against extracted pages, or create Smart PDF Summaries. Your extracted text, question sets, verifications, and summaries are saved privately in Firestore across sessions and devices (raw binary PDFs remain browser-session-only).'
+            : 'Upload a text-based PDF to extract pages, generate OBJ or Theory questions, verify answers against extracted pages, or create Smart PDF Summaries. Uploaded PDFs and generated materials stay in your active session only until you sign in with an account.'
+        }
       />
 
       {/* Welcome Header */}
@@ -222,7 +234,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 }
                 className="inline-flex min-h-10 items-center text-xs font-medium text-blue-700 hover:underline dark:text-blue-400 whitespace-nowrap"
               >
-                Preview Sample Set
+                {firstQuestionSet
+                  ? firstQuestionSet.isDemonstrationData
+                    ? 'Preview Sample Set'
+                    : 'Open Recent Set'
+                  : 'Open Question Library'}
               </button>
             </div>
           </div>
@@ -294,7 +310,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         <section className="space-y-4 lg:col-span-7">
           <div className="flex items-center justify-between gap-2">
             <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-50">
-              Recent Activity (Session Log)
+              {isAuthenticated && isCloudSyncActive ? 'Recent Activity' : 'Recent Activity (Session Log)'}
             </h3>
             <button
               type="button"
@@ -307,27 +323,33 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
           <div className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
             <ul className="divide-y divide-slate-200 dark:divide-slate-800">
-              {recentActivity.map((entry) => (
-                <li
-                  key={entry.id}
-                  className="flex flex-col gap-1 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-5"
-                >
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium text-slate-900 break-words dark:text-slate-100">
-                      {entry.action}
-                    </p>
-                    <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
-                      <span className="font-mono text-slate-700 dark:text-slate-300">
-                        {entry.courseCode}
-                      </span>{' '}
-                      · {entry.target}
-                    </p>
-                  </div>
-                  <span className="shrink-0 font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
-                    {formatAcademicDate(entry.timestamp)}
-                  </span>
+              {recentActivity.length === 0 ? (
+                <li className="px-4 py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                  No activity recorded yet. Upload a course PDF or generate questions to begin.
                 </li>
-              ))}
+              ) : (
+                recentActivity.map((entry) => (
+                  <li
+                    key={entry.id}
+                    className="flex flex-col gap-1 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-5"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-slate-900 break-words dark:text-slate-100">
+                        {entry.action}
+                      </p>
+                      <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
+                        <span className="font-mono text-slate-700 dark:text-slate-300">
+                          {entry.courseCode}
+                        </span>{' '}
+                        · {entry.target}
+                      </p>
+                    </div>
+                    <span className="shrink-0 font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                      {formatAcademicDate(entry.timestamp)}
+                    </span>
+                  </li>
+                ))
+              )}
             </ul>
           </div>
         </section>

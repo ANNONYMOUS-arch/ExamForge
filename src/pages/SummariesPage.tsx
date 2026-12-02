@@ -1,9 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   BookMarked,
   BookOpen,
   Download,
+  Loader2,
   Plus,
   RotateCcw,
   Search,
@@ -18,6 +19,7 @@ import type {
 } from '../types/domain';
 import { DemoNoticeBanner } from '../components/ui/DemoNoticeBanner';
 import { SummaryReaderView } from '../components/summaries/SummaryReaderView';
+import { needsDocumentChunkHydration } from '../utils/authIsolation';
 import { formatAcademicDate } from '../utils/formatters';
 import { downloadSummaryAsPdf } from '../utils/summaryPdfExport';
 import {
@@ -31,6 +33,13 @@ interface SummariesPageProps {
   activeSummaryId: string | null;
   limits?: FreeUsageLimits;
   serverUsage?: ServerUsageStatusResponse | null;
+  isAuthenticated?: boolean;
+  isCloudSyncActive?: boolean;
+  isLoadingCloud?: boolean;
+  hasMore?: boolean;
+  isLoadingMore?: boolean;
+  onLoadMore?: () => void;
+  onEnsureDocumentChunks?: (doc: DocumentRecord) => Promise<DocumentRecord>;
   onSelectSummary: (id: string | null) => void;
   onOpenGenerateSummaryModal: (docId?: string) => void;
   onDeleteSummary: (id: string) => void;
@@ -43,6 +52,13 @@ export const SummariesPage: React.FC<SummariesPageProps> = ({
   activeSummaryId,
   limits,
   serverUsage,
+  isAuthenticated = false,
+  isCloudSyncActive = false,
+  isLoadingCloud = false,
+  hasMore = false,
+  isLoadingMore = false,
+  onLoadMore,
+  onEnsureDocumentChunks,
   onSelectSummary,
   onOpenGenerateSummaryModal,
   onDeleteSummary,
@@ -61,6 +77,19 @@ export const SummariesPage: React.FC<SummariesPageProps> = ({
     if (!activeSummary) return null;
     return documents.find((d) => d.id === activeSummary.documentId) ?? null;
   }, [activeSummary, documents]);
+
+  useEffect(() => {
+    if (
+      activeSummary &&
+      linkedDocument &&
+      needsDocumentChunkHydration(linkedDocument) &&
+      onEnsureDocumentChunks
+    ) {
+      void onEnsureDocumentChunks(linkedDocument).catch(() => {
+        // Summary reading stays functional even if source chunk hydration is unavailable
+      });
+    }
+  }, [activeSummary, linkedDocument, onEnsureDocumentChunks]);
 
   const sourceDocOptions = useMemo(() => {
     const seen = new Map<string, string>();
@@ -103,7 +132,7 @@ export const SummariesPage: React.FC<SummariesPageProps> = ({
 
   return (
     <div className="space-y-6">
-      {activeSummaryId && (
+      {activeSummaryId && !isLoadingCloud && (
         <div
           role="alert"
           className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50 px-5 py-4 text-sm text-amber-950 sm:flex-row sm:items-center sm:justify-between dark:border-amber-900/60 dark:bg-amber-950/35 dark:text-amber-100"
@@ -112,10 +141,12 @@ export const SummariesPage: React.FC<SummariesPageProps> = ({
             <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-700 dark:text-amber-400" aria-hidden="true" />
             <div>
               <p className="font-semibold">
-                Summary “{activeSummaryId}” is unavailable in this browser session
+                Summary “{activeSummaryId}” is unavailable right now
               </p>
               <p className="mt-0.5 text-xs text-amber-900/90 dark:text-amber-200/90">
-                Generated smart summaries currently use session-only persistence and are not permanently stored across separate browser tabs or cleared sessions.
+                {isAuthenticated && isCloudSyncActive
+                  ? 'This summary ID was not found in your cloud library or has been deleted.'
+                  : 'Generated smart summaries currently use session-only persistence and are not permanently stored across separate browser tabs or cleared sessions.'}
               </p>
             </div>
           </div>
@@ -130,8 +161,16 @@ export const SummariesPage: React.FC<SummariesPageProps> = ({
       )}
 
       <DemoNoticeBanner
-        title="Smart PDF Summaries & Reading Workspace"
-        description={`Generate concise, detailed, chapter-by-chapter, revision-note, or simplified study summaries from extracted PDFs. Remaining monthly summary allowance: ${remainingSummaries} of ${maxMonthlySummaries} summaries (${serverUsage?.persistenceMode === 'firebase_ready' ? 'Firebase ready' : 'Session Only'}).`}
+        title={
+          isAuthenticated && isCloudSyncActive
+            ? 'Smart PDF Summaries · Cloud Sync Active'
+            : 'Smart PDF Summaries & Reading Workspace'
+        }
+        description={
+          isAuthenticated && isCloudSyncActive
+            ? `Generate concise, detailed, chapter-by-chapter, revision-note, or simplified study summaries from extracted PDFs. Summaries sync automatically to your Firestore account. Remaining monthly summary allowance: ${remainingSummaries} of ${maxMonthlySummaries} summaries.`
+            : `Generate concise, detailed, chapter-by-chapter, revision-note, or simplified study summaries from extracted PDFs. Remaining monthly summary allowance: ${remainingSummaries} of ${maxMonthlySummaries} summaries (${serverUsage?.persistenceMode === 'firebase_ready' ? 'Firebase ready' : 'Session Only'}).`
+        }
       />
 
       {/* Toolbar */}
@@ -191,8 +230,18 @@ export const SummariesPage: React.FC<SummariesPageProps> = ({
         </button>
       </div>
 
-      {/* Empty State vs Summary List */}
-      {filteredSummaries.length === 0 ? (
+      {/* Loading / Empty State vs Summary List */}
+      {isLoadingCloud && summaries.length === 0 ? (
+        <div className="rounded-xl border border-slate-200 bg-white px-6 py-14 text-center dark:border-slate-800 dark:bg-slate-900">
+          <Loader2
+            className="mx-auto h-7 w-7 animate-spin text-blue-700 dark:text-blue-400"
+            aria-hidden="true"
+          />
+          <p className="mt-3 text-sm font-medium text-slate-700 dark:text-slate-300">
+            Loading your saved smart summaries from cloud...
+          </p>
+        </div>
+      ) : filteredSummaries.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-14 text-center dark:border-slate-700 dark:bg-slate-900">
           <BookMarked
             className="mx-auto h-9 w-9 text-slate-400 dark:text-slate-500"
@@ -200,7 +249,9 @@ export const SummariesPage: React.FC<SummariesPageProps> = ({
           />
           <h2 className="mt-3 font-display text-base font-semibold text-slate-900 dark:text-slate-100">
             {summaries.length === 0
-              ? 'No smart summaries in this session yet'
+              ? isAuthenticated
+                ? 'No saved smart summaries yet'
+                : 'No smart summaries in this session yet'
               : 'No summaries match your filters'}
           </h2>
           <p className="mx-auto mt-1 max-w-md text-sm text-slate-600 dark:text-slate-400">
@@ -217,7 +268,7 @@ export const SummariesPage: React.FC<SummariesPageProps> = ({
               <Plus className="h-4 w-4" aria-hidden="true" />
               <span>Generate Smart Summary</span>
             </button>
-            {summaries.length === 0 && (
+            {!isAuthenticated && summaries.length === 0 && (
               <button
                 type="button"
                 onClick={onRestoreDemoSummaries}
@@ -230,82 +281,104 @@ export const SummariesPage: React.FC<SummariesPageProps> = ({
           </div>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4">
-          {filteredSummaries.map((summary) => (
-            <article
-              key={summary.id}
-              className="flex flex-col justify-between gap-4 rounded-xl border border-slate-200 bg-white p-4 sm:p-5 transition-colors hover:border-slate-300 sm:flex-row sm:items-center dark:border-slate-800 dark:bg-slate-900 dark:hover:border-slate-700"
-            >
-              <div className="min-w-0 space-y-1.5">
-                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
-                  <span className="font-mono font-semibold text-blue-700 dark:text-blue-400">
-                    {summary.courseCode}
-                  </span>
-                  <span className="text-slate-400" aria-hidden="true">·</span>
-                  <span className="font-medium text-slate-700 dark:text-slate-200">
-                    {formatSummaryFormatLabel(summary.format)}
-                  </span>
-                  <span className="text-slate-400" aria-hidden="true">·</span>
-                  <span className="text-slate-500 dark:text-slate-400">
-                    {formatSummaryLengthLabel(summary.length)}
-                  </span>
-                  <span className="text-slate-400" aria-hidden="true">·</span>
-                  <span
-                    className={`font-medium ${
-                      summary.isDemonstrationData
-                        ? 'text-slate-500 dark:text-slate-400'
-                        : 'text-emerald-700 dark:text-emerald-400'
-                    }`}
-                  >
-                    {summary.isDemonstrationData ? 'Demo Summary' : 'Session Only'}
-                  </span>
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-4">
+            {filteredSummaries.map((summary) => (
+              <article
+                key={summary.id}
+                className="flex flex-col justify-between gap-4 rounded-xl border border-slate-200 bg-white p-4 sm:p-5 transition-colors hover:border-slate-300 sm:flex-row sm:items-center dark:border-slate-800 dark:bg-slate-900 dark:hover:border-slate-700"
+              >
+                <div className="min-w-0 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+                    <span className="font-mono font-semibold text-blue-700 dark:text-blue-400">
+                      {summary.courseCode}
+                    </span>
+                    <span className="text-slate-400" aria-hidden="true">·</span>
+                    <span className="font-medium text-slate-700 dark:text-slate-200">
+                      {formatSummaryFormatLabel(summary.format)}
+                    </span>
+                    <span className="text-slate-400" aria-hidden="true">·</span>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      {formatSummaryLengthLabel(summary.length)}
+                    </span>
+                    <span className="text-slate-400" aria-hidden="true">·</span>
+                    <span
+                      className={`font-medium ${
+                        summary.persistenceStatus === 'firestore_saved'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : summary.isDemonstrationData
+                            ? 'text-slate-500 dark:text-slate-400'
+                            : 'text-amber-700 dark:text-amber-400'
+                      }`}
+                    >
+                      {summary.persistenceStatus === 'firestore_saved'
+                        ? 'Saved in Cloud'
+                        : summary.isDemonstrationData
+                          ? 'Demo Summary'
+                          : 'Session Only'}
+                    </span>
+                  </div>
+
+                  <h2 className="font-display text-base font-semibold text-slate-900 break-words dark:text-slate-50">
+                    {summary.title}
+                  </h2>
+
+                  <p className="line-clamp-2 text-sm text-slate-600 dark:text-slate-300">
+                    {summary.consolidation.overview}
+                  </p>
+
+                  <p className="text-xs text-slate-500 tabular-nums break-words dark:text-slate-400">
+                    Source PDF: {summary.sourceDocumentName} · {summary.sections.length} section
+                    {summary.sections.length === 1 ? '' : 's'} · Generated{' '}
+                    {formatAcademicDate(summary.createdAt)}
+                  </p>
                 </div>
 
-                <h2 className="font-display text-base font-semibold text-slate-900 break-words dark:text-slate-50">
-                  {summary.title}
-                </h2>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onSelectSummary(summary.id)}
+                    className="inline-flex min-h-11 sm:min-h-10 flex-1 sm:flex-initial items-center justify-center gap-1.5 rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap"
+                  >
+                    <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Open Summary</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => downloadSummaryAsPdf(summary)}
+                    aria-label={`Download PDF for ${summary.title}`}
+                    className="inline-flex min-h-11 sm:min-h-10 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap"
+                  >
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>PDF</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDeleteSummary(summary.id)}
+                    aria-label={`Delete ${summary.title}`}
+                    className="inline-flex min-h-11 sm:min-h-10 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-red-700 transition-colors hover:border-red-200 hover:bg-red-50 dark:border-slate-700 dark:bg-slate-950 dark:text-red-400 dark:hover:border-red-900 dark:hover:bg-red-950/40 whitespace-nowrap"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Delete</span>
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
 
-                <p className="line-clamp-2 text-sm text-slate-600 dark:text-slate-300">
-                  {summary.consolidation.overview}
-                </p>
-
-                <p className="text-xs text-slate-500 tabular-nums break-words dark:text-slate-400">
-                  Source PDF: {summary.sourceDocumentName} · {summary.sections.length} section
-                  {summary.sections.length === 1 ? '' : 's'} · Generated{' '}
-                  {formatAcademicDate(summary.createdAt)}
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => onSelectSummary(summary.id)}
-                  className="inline-flex min-h-11 sm:min-h-10 flex-1 sm:flex-initial items-center justify-center gap-1.5 rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap"
-                >
-                  <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Open Summary</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => downloadSummaryAsPdf(summary)}
-                  aria-label={`Download PDF for ${summary.title}`}
-                  className="inline-flex min-h-11 sm:min-h-10 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap"
-                >
-                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>PDF</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onDeleteSummary(summary.id)}
-                  aria-label={`Delete ${summary.title}`}
-                  className="inline-flex min-h-11 sm:min-h-10 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-red-700 transition-colors hover:border-red-200 hover:bg-red-50 dark:border-slate-700 dark:bg-slate-950 dark:text-red-400 dark:hover:border-red-900 dark:hover:bg-red-950/40 whitespace-nowrap"
-                >
-                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Delete</span>
-                </button>
-              </div>
-            </article>
-          ))}
+          {hasMore && onLoadMore && (
+            <div className="pt-2 text-center">
+              <button
+                type="button"
+                onClick={onLoadMore}
+                disabled={isLoadingMore}
+                className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+              >
+                {isLoadingMore && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                <span>{isLoadingMore ? 'Loading more...' : 'Load More Summaries'}</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>

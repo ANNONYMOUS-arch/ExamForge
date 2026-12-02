@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   FileText,
+  Loader2,
   Search,
   X,
 } from 'lucide-react';
@@ -20,6 +21,7 @@ import {
 
 interface DocumentPreviewModalProps {
   document: DocumentRecord | null;
+  isHydratingChunks?: boolean;
   onClose: () => void;
   onGenerateObj?: (doc: DocumentRecord) => void;
   onGenerateTheory?: (doc: DocumentRecord) => void;
@@ -28,6 +30,7 @@ interface DocumentPreviewModalProps {
 
 export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
   document,
+  isHydratingChunks = false,
   onClose,
   onGenerateObj,
   onGenerateTheory,
@@ -88,6 +91,9 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
               </h2>
               <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
                 Original file: {document.fileName}
+                {document.persistenceStatus === 'firestore_saved'
+                  ? ' · Extracted text synced in Cloud (original binary PDF stays session-only)'
+                  : ''}
               </p>
             </div>
 
@@ -105,7 +111,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
             {onGenerateObj &&
               document.status === 'ready' &&
               !document.isDemonstrationData &&
-              pages.length > 0 && (
+              (pages.length > 0 || document.persistenceStatus === 'firestore_saved') && (
                 <button
                   type="button"
                   onClick={() => onGenerateObj(document)}
@@ -118,7 +124,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
             {onGenerateTheory &&
               document.status === 'ready' &&
               !document.isDemonstrationData &&
-              pages.length > 0 && (
+              (pages.length > 0 || document.persistenceStatus === 'firestore_saved') && (
                 <button
                   type="button"
                   onClick={() => onGenerateTheory(document)}
@@ -131,7 +137,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
             {onSummarizeDocument &&
               document.status === 'ready' &&
               !document.isDemonstrationData &&
-              pages.length > 0 && (
+              (pages.length > 0 || document.persistenceStatus === 'firestore_saved') && (
                 <button
                   type="button"
                   onClick={() => onSummarizeDocument(document)}
@@ -175,7 +181,9 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
           <div>
             <dt className="text-slate-500 dark:text-slate-400">Extracted Length</dt>
             <dd className="mt-1 font-mono font-medium text-slate-900 tabular-nums dark:text-slate-100">
-              {document.isDemonstrationData ? 'Demo record' : formatCharacterCount(extractedLength)}
+              {document.isDemonstrationData
+                ? 'Demo record'
+                : formatCharacterCount(document.extractedTextLength ?? extractedLength)}
             </dd>
           </div>
           <div>
@@ -202,6 +210,16 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
             <p className="mt-1.5 max-w-lg text-sm leading-relaxed text-slate-600 dark:text-slate-400">
               {document.extractionError ??
                 'This PDF appears to be a scanned or image-only document. ExamForge extracts embedded text layers only and does not run OCR.'}
+            </p>
+          </div>
+        ) : isHydratingChunks && pages.length === 0 ? (
+          <div className="flex flex-1 flex-col items-center justify-center px-6 py-14 text-center">
+            <Loader2 className="h-8 w-8 animate-spin text-blue-700 dark:text-blue-400" aria-hidden="true" />
+            <h3 className="mt-3 font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+              Loading Saved Document Pages
+            </h3>
+            <p className="mt-1.5 max-w-lg text-sm leading-relaxed text-slate-600 dark:text-slate-400">
+              Retrieving extracted text chunks from your cloud workspace...
             </p>
           </div>
         ) : pages.length === 0 ? (

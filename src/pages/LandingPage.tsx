@@ -29,24 +29,30 @@ const WORKFLOW_STEPS = [
   },
   {
     step: '03.',
-    title: 'Generate Exam Sets',
+    title: 'Generate Summaries & Exams',
     description:
-      'Produce A–D objective questions with explanations alongside full theory questions and model answers.',
+      'Create Smart PDF Summaries in 5 study formats, A–D objective sets with explanations, or full theory questions and model answers.',
   },
   {
     step: '04.',
-    title: 'Practice & Export',
+    title: 'Practice, Study & Export',
     description:
-      'Test your recall in interactive practice mode, organize sets by course code, and export study packets.',
+      'Read formatted summaries with preserved formulas, test your recall in interactive practice mode, and export study packets as PDF.',
   },
 ];
 
 const CORE_CAPABILITIES = [
   {
+    title: 'Smart PDF Summaries in 5 Study Formats',
+    detail:
+      'Generate Quick, Detailed, Chapter-by-Chapter, Revision Notes, or Simplified Explanations directly from your uploaded PDFs—complete with page citations, definitions, preserved mathematical formulas, and clean PDF export.',
+    span: 'lg:col-span-2',
+  },
+  {
     title: 'Objective Questions (OBJ) with Explanations',
     detail:
       'Every multiple-choice question includes four balanced options (A, B, C, and D), a verified answer key, and a concise academic explanation clarifying why the answer holds and why distractors fail.',
-    span: 'lg:col-span-2',
+    span: 'lg:col-span-1',
   },
   {
     title: 'Theory & Essay Model Answers',
@@ -57,14 +63,14 @@ const CORE_CAPABILITIES = [
   {
     title: 'Built Across Every Faculty',
     detail:
-      'Supports STEM problem concepts, Economics models, Constitutional Law principles, Humanities essays, and Medical or Life Sciences terminology.',
+      'Supports STEM formulas and problem concepts, Economics models, Constitutional Law principles, Humanities essays, and Medical or Life Sciences terminology.',
     span: 'lg:col-span-1',
   },
   {
     title: 'Controlled, Predictable Free Access',
     detail:
-      'Monthly student quotas and administrator-configurable generation limits keep access free for revision while protecting platform sustainability.',
-    span: 'lg:col-span-2',
+      'Monthly student quotas and administrator-configurable generation limits keep summaries and exam sets free for revision while protecting platform sustainability.',
+    span: 'lg:col-span-1',
   },
 ];
 
@@ -220,10 +226,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 University Examination Preparation Platform
               </p>
               <h1 className="mt-3 font-display text-[clamp(1.75rem,5vw,3.35rem)] font-bold leading-[1.12] tracking-tight text-slate-900 text-balance dark:text-slate-50">
-                Turn Your Lecture Notes Into Examination Questions.
+                Turn Your Lecture Notes Into Examination Questions &amp; Smart Summaries.
               </h1>
               <p className="mt-4 sm:mt-5 max-w-xl text-base leading-relaxed text-slate-600 sm:text-lg dark:text-slate-300">
-                Upload your course materials and generate objective questions, theory questions, answers and explanations in minutes.
+                Upload your course materials to generate page-grounded Smart PDF Summaries, objective questions, theory questions, answers, and explanations in minutes.
               </p>
 
               <div className="mt-6 sm:mt-8 flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-3 sm:gap-3.5">
@@ -272,7 +278,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       Structured Academic Exam Preparation
                     </p>
                     <p className="mt-1 max-w-sm text-sm text-slate-600 dark:text-slate-400">
-                      From course PDFs to verified objective questions, model essay answers, and revision explanations.
+                      From course PDFs to Smart PDF Summaries, verified objective questions, model essay answers, and revision explanations.
                     </p>
                   </div>
                 )}
@@ -282,6 +288,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
           {/* Product Explanation Strip */}
           <div className="mt-12 grid grid-cols-2 gap-6 border-y border-slate-200 py-6 sm:grid-cols-4 dark:border-slate-800">
+            <div>
+              <p className="font-mono text-xl font-semibold text-slate-900 tabular-nums dark:text-slate-50">
+                5 Formats
+              </p>
+              <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                Smart PDF Summaries &amp; citations
+              </p>
+            </div>
             <div>
               <p className="font-mono text-xl font-semibold text-slate-900 tabular-nums dark:text-slate-50">
                 A – D
@@ -295,7 +309,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 Theory
               </p>
               <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-                Essay prompts & model answers
+                Essay prompts &amp; model answers
               </p>
             </div>
             <div>
@@ -304,14 +318,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               </p>
               <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
                 Free student monthly allowance
-              </p>
-            </div>
-            <div>
-              <p className="font-mono text-xl font-semibold text-slate-900 tabular-nums dark:text-slate-50">
-                All Faculties
-              </p>
-              <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-                Science, Law, Arts & Social Sciences
               </p>
             </div>
           </div>
@@ -331,7 +337,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 Built around university syllabi and real examination formats.
               </h2>
               <p className="mt-3 text-sm leading-relaxed text-slate-600 sm:text-base dark:text-slate-300">
-                Instead of passive re-reading, convert your exact lecture handouts into active test sets aligned with your department’s assessment style.
+                Instead of passive re-reading, convert your exact lecture handouts into structured Smart PDF Summaries and active test sets aligned with your department’s assessment style.
               </p>
             </div>
 
@@ -455,6 +461,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       </tr>
                       <tr>
                         <td className="px-3.5 py-3 sm:px-5 sm:py-3.5 text-slate-700 dark:text-slate-200">
+                          Monthly Smart PDF summaries
+                        </td>
+                        <td className="px-3.5 py-3 sm:px-5 sm:py-3.5 text-right font-mono font-medium text-slate-900 tabular-nums dark:text-slate-50">
+                          {limits.maxMonthlySummaries} summaries / month
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="px-3.5 py-3 sm:px-5 sm:py-3.5 text-slate-700 dark:text-slate-200">
                           Question sets in session library
                         </td>
                         <td className="px-3.5 py-3 sm:px-5 sm:py-3.5 text-right font-mono font-medium text-slate-900 tabular-nums dark:text-slate-50">
@@ -463,7 +477,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       </tr>
                       <tr>
                         <td className="px-3.5 py-3 sm:px-5 sm:py-3.5 text-slate-700 dark:text-slate-200">
-                          Answers, explanations, practice mode & PDF export
+                          Answers, explanations, summaries, practice mode &amp; PDF export
                         </td>
                         <td className="px-3.5 py-3 sm:px-5 sm:py-3.5 text-right font-medium text-emerald-700 dark:text-emerald-400">
                           Included

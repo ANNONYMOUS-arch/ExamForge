@@ -14,12 +14,18 @@ export interface ResolvedUserIdentity {
 export type FirebaseTokenVerifier = (idToken: string) => Promise<{ uid: string } | null>;
 
 export class IdentityVerificationError extends Error {
-  readonly code = 'AUTHENTICATION_FAILED';
-  readonly httpStatus = 401;
+  readonly code: string;
+  readonly httpStatus: number;
 
-  constructor(message: string) {
+  constructor(
+    message: string,
+    httpStatus = 401,
+    code = 'AUTHENTICATION_FAILED',
+  ) {
     super(message);
     this.name = 'IdentityVerificationError';
+    this.httpStatus = httpStatus;
+    this.code = code;
   }
 }
 
@@ -148,14 +154,25 @@ export async function resolveServerUserIdentity(
   const authHeader =
     typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
 
-  if (authHeader.toLowerCase().startsWith('bearer ')) {
-    const idToken = authHeader.slice(7).trim();
-    if (!idToken || !options.verifyFirebaseToken) {
+  if (/^bearer(?:\s+|$)/i.test(authHeader)) {
+    const idToken = authHeader.slice(6).trim();
+    if (!idToken) {
+      throw new IdentityVerificationError('Invalid or missing Bearer authentication token.');
+    }
+    if (!options.verifyFirebaseToken) {
       throw new IdentityVerificationError(
         'Bearer authentication token could not be verified because Firebase token verification is not connected.',
       );
     }
-    const verified = await options.verifyFirebaseToken(idToken);
+    let verified: { uid: string } | null = null;
+    try {
+      verified = await options.verifyFirebaseToken(idToken);
+    } catch (error) {
+      if (error instanceof IdentityVerificationError) {
+        throw error;
+      }
+      throw new IdentityVerificationError('Invalid or expired authentication token.');
+    }
     if (!verified?.uid) {
       throw new IdentityVerificationError('Invalid or expired authentication token.');
     }

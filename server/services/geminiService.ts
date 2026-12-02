@@ -43,7 +43,13 @@ import {
   estimateTokenCount,
   SessionUsageLedger,
   sessionUsageLedger,
+  type UsageQuotaKind,
 } from './costTracker';
+import { checkGlobalSpendingCeiling } from './usagePolicy';
+import type {
+  ServerMonthlyUsageRecord,
+  UsageRepository,
+} from './usageRepository';
 import {
   allocateQuestionTargets,
   deduplicateObjectiveQuestions,
@@ -461,6 +467,8 @@ export interface GenerateObjExamOptions {
   limits?: ServerUsageLimits;
   spendingPolicy?: ServerSpendingPolicy;
   usageLedger?: SessionUsageLedger;
+  usageRepository?: UsageRepository;
+  idempotencyKey?: string;
   invoker?: GeminiChunkInvoker;
   inFlightLocks?: Set<string>;
   maxRetries?: number;
@@ -679,6 +687,183 @@ function classifyUpstreamGeminiError(error: unknown): GeminiServiceError {
   );
 }
 
+interface AcquiredQuotaSlot {
+  mode: 'repository' | 'ledger';
+  monthKey: string;
+  deduplicated: boolean;
+  initialRecord?: ServerMonthlyUsageRecord;
+  commit: (usage: {
+    requestId: string;
+    model: string;
+    inputTokens: number;
+    outputTokens: number;
+  }) => Promise<ServerMonthlyUsageRecord | null>;
+  release: () => Promise<void>;
+}
+
+function getMonthlyCountFromRecord(record: ServerMonthlyUsageRecord, kind: UsageQuotaKind): number {
+  switch (kind) {
+    case 'generation':
+      return record.generationsUsed;
+    case 'verification':
+      return record.verificationsUsed;
+    case 'summary':
+      return record.summariesUsed;
+  }
+}
+
+function formatQuotaLimitError(kind: UsageQuotaKind, maxMonthlyLimit: number): string {
+  switch (kind) {
+    case 'generation':
+      return `Monthly exam generation limit reached (${maxMonthlyLimit} generations/month).`;
+    case 'verification':
+      return `Monthly answer verification allowance reached (${maxMonthlyLimit} verifications/month).`;
+    case 'summary':
+      return `Monthly smart summary limit reached (${maxMonthlyLimit} summaries/month).`;
+  }
+}
+
+async function checkQuotaBeforeProceeding(params: {
+  kind: UsageQuotaKind;
+  userId: string;
+  maxMonthlyLimit: number;
+  ledger: SessionUsageLedger;
+  usageRepository?: UsageRepository;
+  now?: Date;
+}): Promise<ServerMonthlyUsageRecord | null> {
+  if (params.usageRepository) {
+    const record = await params.usageRepository.getMonthlyUsage(params.userId, params.now);
+    const currentCount = getMonthlyCountFromRecord(record, params.kind);
+    if (currentCount >= params.maxMonthlyLimit) {
+      throw new GeminiServiceError(
+        'QUOTA_EXCEEDED',
+        formatQuotaLimitError(params.kind, params.maxMonthlyLimit),
+        429,
+      );
+    }
+    return record;
+  }
+
+  const check =
+    params.kind === 'generation'
+      ? params.ledger.checkUserMonthlyGenerationQuota(
+          params.userId,
+          params.maxMonthlyLimit,
+          params.now,
+        )
+      : params.kind === 'verification'
+        ? params.ledger.checkUserMonthlyVerificationQuota(
+            params.userId,
+            params.maxMonthlyLimit,
+            params.now,
+          )
+        : params.ledger.checkUserMonthlySummaryQuota(
+            params.userId,
+            params.maxMonthlyLimit,
+            params.now,
+          );
+
+  if (!check.allowed) {
+    throw new GeminiServiceError('QUOTA_EXCEEDED', check.reason ?? 'Monthly quota reached.', 429);
+  }
+  return null;
+}
+
+async function reserveQuotaSlot(params: {
+  kind: UsageQuotaKind;
+  userId: string;
+  maxMonthlyLimit: number;
+  ledger: SessionUsageLedger;
+  usageRepository?: UsageRepository;
+  idempotencyKey?: string;
+  now?: Date;
+}): Promise<AcquiredQuotaSlot> {
+  if (params.usageRepository) {
+    const repo = params.usageRepository;
+    const reserveResult = await repo.reserveAndCommit({
+      userId: params.userId,
+      kind: params.kind,
+      maxMonthlyLimit: params.maxMonthlyLimit,
+      estimatedCostUsd: 0,
+      idempotencyKey: params.idempotencyKey,
+      now: params.now,
+    });
+    if (!reserveResult.allowed) {
+      throw new GeminiServiceError('QUOTA_EXCEEDED', reserveResult.reason, 429);
+    }
+
+    let committed = false;
+    let released = false;
+    const monthKey = reserveResult.record.monthKey;
+    const deduplicated = Boolean(reserveResult.deduplicated);
+
+    return {
+      mode: 'repository',
+      monthKey,
+      deduplicated,
+      initialRecord: reserveResult.record,
+      commit: async (usage) => {
+        if (committed) return reserveResult.record;
+        const actualCostUsd = estimateGeminiCostUsd(
+          usage.model,
+          usage.inputTokens,
+          usage.outputTokens,
+        );
+        const finalRecord = repo.commitReserved
+          ? await repo.commitReserved({
+              userId: params.userId,
+              monthKey,
+              kind: params.kind,
+              idempotencyKey: params.idempotencyKey,
+              estimatedCostUsd: actualCostUsd,
+              now: params.now,
+            })
+          : reserveResult.record;
+        committed = true;
+        if (!deduplicated) {
+          params.ledger.recordExternalSpend(actualCostUsd, params.now);
+        }
+        return finalRecord;
+      },
+      release: async () => {
+        if (committed || released) return;
+        released = true;
+        await repo.releaseCommitted({
+          userId: params.userId,
+          monthKey,
+          kind: params.kind,
+          idempotencyKey: params.idempotencyKey,
+          estimatedCostUsd: 0,
+        });
+      },
+    };
+  }
+
+  const reservationResult = params.ledger.reserveQuota(
+    params.kind,
+    params.userId,
+    params.maxMonthlyLimit,
+    params.now,
+  );
+  if (!reservationResult.allowed) {
+    throw new GeminiServiceError('QUOTA_EXCEEDED', reservationResult.reason, 429);
+  }
+  const reservation = reservationResult.reservation;
+
+  return {
+    mode: 'ledger',
+    monthKey: reservation.monthKey,
+    deduplicated: false,
+    commit: async (usage) => {
+      params.ledger.commitReservation(reservation.reservationId, usage);
+      return null;
+    },
+    release: async () => {
+      params.ledger.releaseReservation(reservation.reservationId);
+    },
+  };
+}
+
 export async function generateObjQuestionsWithGemini(
   rawBody: unknown,
   options: GenerateObjExamOptions = {},
@@ -687,6 +872,8 @@ export async function generateObjQuestionsWithGemini(
   const limits = options.limits ?? getActiveUsageLimits();
   const spendingPolicy = options.spendingPolicy ?? getGlobalSpendingPolicy();
   const ledger = options.usageLedger ?? sessionUsageLedger;
+  const usageRepository = options.usageRepository;
+  const now = options.nowProvider?.();
   const model = options.model?.trim() || getConfiguredGeminiModel();
   const timeoutMs = options.timeoutMs ?? 40_000;
   const overallTimeoutMs = options.overallTimeoutMs;
@@ -698,6 +885,7 @@ export async function generateObjQuestionsWithGemini(
         : undefined;
   const lockSet = options.inFlightLocks ?? activeObjLocks;
   const requestId = crypto.randomUUID();
+  const idempotencyKey = options.idempotencyKey ?? requestId;
 
   // 1. Validate request payload (authoritative server userId overrides any client-supplied userId)
   const validation = validateObjGenerationRequest(
@@ -733,13 +921,24 @@ export async function generateObjQuestionsWithGemini(
     );
     const totalDocChars = chunks.reduce((sum, c) => sum + c.characterCount, 0);
 
-    // 4. Enforce global spending ceiling BEFORE reserving quota or calling Gemini
+    // 4. Read persisted usage if Firestore-backed and enforce spending ceiling BEFORE reserving quota
+    const existingRecord = usageRepository
+      ? await usageRepository.getMonthlyUsage(payload.userId, now)
+      : null;
     const projectedCostUsd = estimateProjectedRequestCostUsd(
       totalDocChars,
       payload.config.questionCount,
       model,
     );
-    const spendingCheck = ledger.checkSpendingBeforeRequest(projectedCostUsd, spendingPolicy);
+    const currentObservedSpend = Math.max(
+      ledger.getCurrentMonthSpendUsd(now),
+      existingRecord?.spendUsd ?? 0,
+    );
+    const spendingCheck = checkGlobalSpendingCeiling(
+      currentObservedSpend,
+      projectedCostUsd,
+      spendingPolicy,
+    );
     if (!spendingCheck.allowed) {
       throw new GeminiServiceError(
         'SPENDING_CEILING_REACHED',
@@ -752,21 +951,17 @@ export async function generateObjQuestionsWithGemini(
     const invokeChunk = options.invoker ?? createDefaultGeminiInvoker();
 
     // 6. Atomically reserve monthly generation quota slot (released on any failure)
-    const reservationResult = ledger.reserveQuota(
-      'generation',
-      payload.userId,
-      limits.maxMonthlyGenerations,
-      options.nowProvider?.(),
-    );
-    if (!reservationResult.allowed) {
-      throw new GeminiServiceError(
-        'QUOTA_EXCEEDED',
-        reservationResult.reason,
-        429,
-      );
-    }
-    const reservation = reservationResult.reservation;
+    const quotaSlot = await reserveQuotaSlot({
+      kind: 'generation',
+      userId: payload.userId,
+      maxMonthlyLimit: limits.maxMonthlyGenerations,
+      ledger,
+      usageRepository,
+      idempotencyKey,
+      now,
+    });
 
+    let primaryError: unknown = null;
     try {
       const pageTextByNumber = new Map<number, string>();
       for (const page of payload.pages) {
@@ -920,7 +1115,7 @@ export async function generateObjQuestionsWithGemini(
       }
 
       // 8. Commit quota reservation ONLY after verified success
-      ledger.commitReservation(reservation.reservationId, {
+      const committedRecord = await quotaSlot.commit({
         requestId,
         model,
         inputTokens: totalInputTokens,
@@ -965,10 +1160,12 @@ export async function generateObjQuestionsWithGemini(
         theoryQuestions: [],
       };
 
-      const sessionGenerationsUsed = ledger.getUserGenerationCount(
-        payload.userId,
-        options.nowProvider?.(),
-      );
+      const sessionGenerationsUsed = committedRecord
+        ? committedRecord.generationsUsed
+        : ledger.getUserGenerationCount(payload.userId, now);
+      const sessionSpendUsd = committedRecord
+        ? committedRecord.spendUsd
+        : ledger.getCurrentMonthSpendUsd(now);
 
       return {
         questionSet,
@@ -980,13 +1177,23 @@ export async function generateObjQuestionsWithGemini(
             0,
             limits.maxMonthlyGenerations - sessionGenerationsUsed,
           ),
-          sessionSpendUsd: ledger.getCurrentMonthSpendUsd(options.nowProvider?.()),
+          sessionSpendUsd,
           globalMonthlyCeilingUsd: spendingPolicy.monthlyCeilingUsd,
-          usageTrackingConnected: false,
+          usageTrackingConnected: Boolean(usageRepository),
         },
       };
+    } catch (err) {
+      primaryError = err;
+      throw err;
     } finally {
-      ledger.releaseReservation(reservation.reservationId);
+      try {
+        await quotaSlot.release();
+      } catch (releaseErr) {
+        if (!primaryError) {
+          throw releaseErr;
+        }
+        console.warn('[ExamForge] Failed to release quota slot after generation error.');
+      }
     }
   } finally {
     lockSet.delete(lockKey);
@@ -1133,6 +1340,8 @@ export async function generateTheoryQuestionsWithGemini(
   const limits = options.limits ?? getActiveUsageLimits();
   const spendingPolicy = options.spendingPolicy ?? getGlobalSpendingPolicy();
   const ledger = options.usageLedger ?? sessionUsageLedger;
+  const usageRepository = options.usageRepository;
+  const now = options.nowProvider?.();
   const model = options.model?.trim() || getConfiguredGeminiModel();
   const timeoutMs = options.timeoutMs ?? 45_000;
   const overallTimeoutMs = options.overallTimeoutMs;
@@ -1144,6 +1353,7 @@ export async function generateTheoryQuestionsWithGemini(
         : undefined;
   const lockSet = options.inFlightLocks ?? activeTheoryLocks;
   const requestId = crypto.randomUUID();
+  const idempotencyKey = options.idempotencyKey ?? requestId;
 
   // 1. Validate request payload (authoritative server userId overrides any client-supplied userId)
   const validation = validateTheoryGenerationRequest(
@@ -1179,14 +1389,25 @@ export async function generateTheoryQuestionsWithGemini(
     );
     const totalDocChars = chunks.reduce((sum, c) => sum + c.characterCount, 0);
 
-    // 4. Enforce global spending ceiling BEFORE reserving quota or calling Gemini
+    // 4. Read persisted usage if Firestore-backed and enforce spending ceiling BEFORE reserving quota
+    const existingRecord = usageRepository
+      ? await usageRepository.getMonthlyUsage(payload.userId, now)
+      : null;
     const projectedCostUsd = estimateProjectedTheoryRequestCostUsd(
       totalDocChars,
       payload.config.questionCount,
       payload.config.format,
       model,
     );
-    const spendingCheck = ledger.checkSpendingBeforeRequest(projectedCostUsd, spendingPolicy);
+    const currentObservedSpend = Math.max(
+      ledger.getCurrentMonthSpendUsd(now),
+      existingRecord?.spendUsd ?? 0,
+    );
+    const spendingCheck = checkGlobalSpendingCeiling(
+      currentObservedSpend,
+      projectedCostUsd,
+      spendingPolicy,
+    );
     if (!spendingCheck.allowed) {
       throw new GeminiServiceError(
         'SPENDING_CEILING_REACHED',
@@ -1201,21 +1422,17 @@ export async function generateTheoryQuestionsWithGemini(
       createDefaultGeminiInvoker(buildTheoryResponseSchema(payload.config.format));
 
     // 6. Atomically reserve quota slot (released on any failure)
-    const reservationResult = ledger.reserveQuota(
-      'generation',
-      payload.userId,
-      limits.maxMonthlyGenerations,
-      options.nowProvider?.(),
-    );
-    if (!reservationResult.allowed) {
-      throw new GeminiServiceError(
-        'QUOTA_EXCEEDED',
-        reservationResult.reason,
-        429,
-      );
-    }
-    const reservation = reservationResult.reservation;
+    const quotaSlot = await reserveQuotaSlot({
+      kind: 'generation',
+      userId: payload.userId,
+      maxMonthlyLimit: limits.maxMonthlyGenerations,
+      ledger,
+      usageRepository,
+      idempotencyKey,
+      now,
+    });
 
+    let primaryError: unknown = null;
     try {
       const pageTextByNumber = new Map<number, string>();
       for (const page of payload.pages) {
@@ -1446,7 +1663,7 @@ export async function generateTheoryQuestionsWithGemini(
       }
 
       // 8. Commit reservation ONLY after validated questions succeed
-      ledger.commitReservation(reservation.reservationId, {
+      const committedRecord = await quotaSlot.commit({
         requestId,
         model,
         inputTokens: totalInputTokens,
@@ -1503,10 +1720,12 @@ export async function generateTheoryQuestionsWithGemini(
         theoryQuestions: finalQuestions,
       };
 
-      const sessionGenerationsUsed = ledger.getUserGenerationCount(
-        payload.userId,
-        options.nowProvider?.(),
-      );
+      const sessionGenerationsUsed = committedRecord
+        ? committedRecord.generationsUsed
+        : ledger.getUserGenerationCount(payload.userId, now);
+      const sessionSpendUsd = committedRecord
+        ? committedRecord.spendUsd
+        : ledger.getCurrentMonthSpendUsd(now);
 
       return {
         questionSet,
@@ -1518,13 +1737,23 @@ export async function generateTheoryQuestionsWithGemini(
             0,
             limits.maxMonthlyGenerations - sessionGenerationsUsed,
           ),
-          sessionSpendUsd: ledger.getCurrentMonthSpendUsd(options.nowProvider?.()),
+          sessionSpendUsd,
           globalMonthlyCeilingUsd: spendingPolicy.monthlyCeilingUsd,
-          usageTrackingConnected: false,
+          usageTrackingConnected: Boolean(usageRepository),
         },
       };
+    } catch (err) {
+      primaryError = err;
+      throw err;
     } finally {
-      ledger.releaseReservation(reservation.reservationId);
+      try {
+        await quotaSlot.release();
+      } catch (releaseErr) {
+        if (!primaryError) {
+          throw releaseErr;
+        }
+        console.warn('[ExamForge] Failed to release quota slot after theory generation error.');
+      }
     }
   } finally {
     lockSet.delete(lockKey);
@@ -1788,6 +2017,8 @@ export async function verifyQuestionsWithGemini(
   const limits = options.limits ?? getActiveUsageLimits();
   const spendingPolicy = options.spendingPolicy ?? getGlobalSpendingPolicy();
   const ledger = options.usageLedger ?? sessionUsageLedger;
+  const usageRepository = options.usageRepository;
+  const now = options.nowProvider?.();
   const model = options.model?.trim() || getConfiguredGeminiModel();
   const timeoutMs = options.timeoutMs ?? 40_000;
   const overallTimeoutMs = options.overallTimeoutMs;
@@ -1799,6 +2030,7 @@ export async function verifyQuestionsWithGemini(
         : undefined;
   const lockSet = options.inFlightLocks ?? activeVerificationLocks;
   const requestId = crypto.randomUUID();
+  const idempotencyKey = options.idempotencyKey ?? requestId;
 
   // 1. Validate request payload (authoritative server userId overrides any client-supplied userId)
   const validation = validateVerificationRequest(
@@ -1832,34 +2064,32 @@ export async function verifyQuestionsWithGemini(
       (p) => p.hasExtractableText && p.text.trim().length > 0,
     );
 
-    const makeUsageSnapshot = () => {
-      const used = ledger.getUserVerificationCount(
-        payload.userId,
-        options.nowProvider?.(),
-      );
+    const makeUsageSnapshot = (record?: ServerMonthlyUsageRecord | null) => {
+      const used = record
+        ? record.verificationsUsed
+        : ledger.getUserVerificationCount(payload.userId, now);
+      const spend = record
+        ? record.spendUsd
+        : ledger.getCurrentMonthSpendUsd(now);
       return {
         sessionVerificationsUsed: used,
         maxMonthlyVerifications: limits.maxMonthlyVerifications,
         remainingMonthlyVerifications: Math.max(0, limits.maxMonthlyVerifications - used),
-        sessionSpendUsd: ledger.getCurrentMonthSpendUsd(options.nowProvider?.()),
+        sessionSpendUsd: spend,
         globalMonthlyCeilingUsd: spendingPolicy.monthlyCeilingUsd,
-        usageTrackingConnected: false,
+        usageTrackingConnected: Boolean(usageRepository),
       };
     };
 
-    // 3. Enforce monthly verification quota check before proceeding
-    const quotaCheck = ledger.checkUserMonthlyVerificationQuota(
-      payload.userId,
-      limits.maxMonthlyVerifications,
-      options.nowProvider?.(),
-    );
-    if (!quotaCheck.allowed) {
-      throw new GeminiServiceError(
-        'QUOTA_EXCEEDED',
-        quotaCheck.reason ?? 'Monthly verification quota reached.',
-        429,
-      );
-    }
+    // 3. Enforce monthly verification quota check before proceeding (reads Firestore when authenticated)
+    const precheckRecord = await checkQuotaBeforeProceeding({
+      kind: 'verification',
+      userId: payload.userId,
+      maxMonthlyLimit: limits.maxMonthlyVerifications,
+      ledger,
+      usageRepository,
+      now,
+    });
 
     // 4. Gracefully fail without consuming quota or overwriting answers when source pages are missing
     if (extractablePages.length === 0) {
@@ -1895,7 +2125,7 @@ export async function verifyQuestionsWithGemini(
           estimatedCostUsd: 0,
           durationMs: Math.max(1, Date.now() - startedAt),
         },
-        usage: makeUsageSnapshot(),
+        usage: makeUsageSnapshot(precheckRecord),
       };
     }
 
@@ -1915,7 +2145,15 @@ export async function verifyQuestionsWithGemini(
       theoryTargetCount,
       model,
     );
-    const spendingCheck = ledger.checkSpendingBeforeRequest(projectedCostUsd, spendingPolicy);
+    const currentObservedSpend = Math.max(
+      ledger.getCurrentMonthSpendUsd(now),
+      precheckRecord?.spendUsd ?? 0,
+    );
+    const spendingCheck = checkGlobalSpendingCeiling(
+      currentObservedSpend,
+      projectedCostUsd,
+      spendingPolicy,
+    );
     if (!spendingCheck.allowed) {
       throw new GeminiServiceError(
         'SPENDING_CEILING_REACHED',
@@ -1928,21 +2166,17 @@ export async function verifyQuestionsWithGemini(
     const defaultClient = options.invoker ? undefined : createGeminiClient();
 
     // 7. Atomically reserve verification quota slot (only committed when >= 1 batch succeeds)
-    const reservationResult = ledger.reserveQuota(
-      'verification',
-      payload.userId,
-      limits.maxMonthlyVerifications,
-      options.nowProvider?.(),
-    );
-    if (!reservationResult.allowed) {
-      throw new GeminiServiceError(
-        'QUOTA_EXCEEDED',
-        reservationResult.reason,
-        429,
-      );
-    }
-    const reservation = reservationResult.reservation;
+    const quotaSlot = await reserveQuotaSlot({
+      kind: 'verification',
+      userId: payload.userId,
+      maxMonthlyLimit: limits.maxMonthlyVerifications,
+      ledger,
+      usageRepository,
+      idempotencyKey,
+      now,
+    });
 
+    let primaryError: unknown = null;
     try {
       const pageTextByNumber = new Map<number, string>();
       for (const page of payload.pages) {
@@ -2152,13 +2386,19 @@ export async function verifyQuestionsWithGemini(
         }
       }
 
+      let finalRecord: ServerMonthlyUsageRecord | null = precheckRecord;
       if (batchesSucceeded > 0) {
-        ledger.commitReservation(reservation.reservationId, {
+        finalRecord = await quotaSlot.commit({
           requestId,
           model,
           inputTokens: totalInputTokens,
           outputTokens: totalOutputTokens,
         });
+      } else {
+        await quotaSlot.release();
+        if (usageRepository) {
+          finalRecord = await usageRepository.getMonthlyUsage(payload.userId, now);
+        }
       }
 
       const overallStatus: VerificationResponse['overallStatus'] =
@@ -2186,10 +2426,20 @@ export async function verifyQuestionsWithGemini(
           estimatedCostUsd: estimateGeminiCostUsd(model, totalInputTokens, totalOutputTokens),
           durationMs: Math.max(1, Date.now() - startedAt),
         },
-        usage: makeUsageSnapshot(),
+        usage: makeUsageSnapshot(finalRecord),
       };
+    } catch (err) {
+      primaryError = err;
+      throw err;
     } finally {
-      ledger.releaseReservation(reservation.reservationId);
+      try {
+        await quotaSlot.release();
+      } catch (releaseErr) {
+        if (!primaryError) {
+          throw releaseErr;
+        }
+        console.warn('[ExamForge] Failed to release quota slot after verification error.');
+      }
     }
   } finally {
     lockSet.delete(lockKey);
@@ -2389,6 +2639,10 @@ function buildSummarySectionSystemInstruction(input: {
   includeExamples: boolean;
   includeRevisionPoints: boolean;
 }): string {
+  const formulaInstruction = input.includeFormulas
+    ? '3. Preserve important mathematical formulas and equations from the source pages inside "formulas" (include name, exact expression, and variable meanings) AND keep key equations visible rather than replacing them with prose alone. Retain original symbols, subscripts (₀–₉), superscripts (⁰–⁹), signs, exponents, operators, grouping, and units across all summary formats. NEVER invent unsupported equations.'
+    : '3. Formula extraction is disabled (includeFormulas=false): return an empty array [] for "formulas" and do not emit separate formula entries.';
+
   return [
     'You are ExamForge Academic Summariser, a strict university study-guide author.',
     `Course: ${input.courseCode} — ${input.courseName}. Document: "${input.documentTitle}".`,
@@ -2396,7 +2650,7 @@ function buildSummarySectionSystemInstruction(input: {
     'CRITICAL GROUNDING & ACCURACY RULES:',
     '1. Base ALL factual claims, definitions, formulas, and conclusions strictly on the [PAGE N] text provided.',
     '2. NEVER invent page numbers, quotations, chapter headings, equations, definitions, or outside facts.',
-    '3. Preserve mathematical formulas and equations verbatim in "formulas" (include name, exact expression, and variable meanings). Never alter mathematical signs, exponents, or variables.',
+    formulaInstruction,
     '4. Cite ONLY exact integer page numbers from the [PAGE N] markers provided.',
     '5. Include verbatim sourceEvidenceExcerpts copied directly from the provided pages.',
     '6. Keep directly supported explanations in "importantExplanations" and put any clarifying/bridging wording (especially for Simplified format) in "explanatoryWordingNotes".',
@@ -2409,7 +2663,8 @@ function buildSummarySectionSystemInstruction(input: {
 function buildSummarySectionPrompt(input: {
   section: SummarySectionDescriptor;
   pages: Array<{ pageNumber: number; text: string }>;
-  sourceFormulaCandidates: string[];
+  sectionFormulas: string[];
+  includeFormulas: boolean;
 }): string {
   const pageBlocks = input.pages
     .filter((p) => input.section.pageNumbers.includes(p.pageNumber) && p.text.trim().length > 0)
@@ -2417,8 +2672,8 @@ function buildSummarySectionPrompt(input: {
     .join('\n\n---\n\n');
 
   const formulaHint =
-    input.sourceFormulaCandidates.length > 0
-      ? `\nDETECTED EQUATIONS IN SOURCE (preserve verbatim if present in this section):\n${input.sourceFormulaCandidates.slice(0, 12).join('\n')}\n`
+    input.includeFormulas && input.sectionFormulas.length > 0
+      ? `\nDETECTED EQUATIONS IN THIS SECTION (preserve each important expression intact in "formulas" with original symbols, subscripts/superscripts, signs, and exponents; never invent equations):\n${input.sectionFormulas.join('\n')}\n`
       : '';
 
   return [
@@ -2470,6 +2725,8 @@ export async function summarizePdfWithGemini(
   const limits = options.limits ?? getActiveUsageLimits();
   const spendingPolicy = options.spendingPolicy ?? getGlobalSpendingPolicy();
   const ledger = options.usageLedger ?? sessionUsageLedger;
+  const usageRepository = options.usageRepository;
+  const now = options.nowProvider?.();
   const model = options.model?.trim() || getConfiguredGeminiModel();
   const timeoutMs = options.timeoutMs ?? 25_000;
   const overallTimeoutMs = options.overallTimeoutMs;
@@ -2484,6 +2741,7 @@ export async function summarizePdfWithGemini(
     options.interCallDelayMs ?? (options.invoker || requestedConcurrency > 1 ? 0 : 250);
   const lockSet = options.inFlightLocks ?? activeSummaryLocks;
   const requestId = crypto.randomUUID();
+  const idempotencyKey = options.idempotencyKey ?? requestId;
 
   const emitProgress = (event: Omit<SummaryPipelineProgressEvent, 'elapsedMs'>) => {
     try {
@@ -2549,7 +2807,10 @@ export async function summarizePdfWithGemini(
       totalSections: plan.sectionsToProcess.length,
     });
 
-    // 3. Enforce global spending ceiling BEFORE reserving quota or calling Gemini
+    // 3. Read persisted usage if Firestore-backed and enforce global spending ceiling BEFORE reserving quota
+    const existingRecord = usageRepository
+      ? await usageRepository.getMonthlyUsage(payload.userId, now)
+      : null;
     const projectedCostUsd = estimateProjectedSummaryCostUsd(
       totalDocChars,
       plan.sectionsToProcess.length,
@@ -2557,7 +2818,15 @@ export async function summarizePdfWithGemini(
       payload.config.length,
       model,
     );
-    const spendingCheck = ledger.checkSpendingBeforeRequest(projectedCostUsd, spendingPolicy);
+    const currentObservedSpend = Math.max(
+      ledger.getCurrentMonthSpendUsd(now),
+      existingRecord?.spendUsd ?? 0,
+    );
+    const spendingCheck = checkGlobalSpendingCeiling(
+      currentObservedSpend,
+      projectedCostUsd,
+      spendingPolicy,
+    );
     if (!spendingCheck.allowed) {
       throw new GeminiServiceError(
         'SPENDING_CEILING_REACHED',
@@ -2575,21 +2844,17 @@ export async function summarizePdfWithGemini(
       createDefaultGeminiInvoker(SUMMARY_CONSOLIDATION_RESPONSE_SCHEMA);
 
     // 5. Atomically reserve monthly smart summary quota slot (released on any failure)
-    const reservationResult = ledger.reserveQuota(
-      'summary',
-      payload.userId,
-      limits.maxMonthlySummaries,
-      options.nowProvider?.(),
-    );
-    if (!reservationResult.allowed) {
-      throw new GeminiServiceError(
-        'QUOTA_EXCEEDED',
-        reservationResult.reason,
-        429,
-      );
-    }
-    const reservation = reservationResult.reservation;
+    const quotaSlot = await reserveQuotaSlot({
+      kind: 'summary',
+      userId: payload.userId,
+      maxMonthlyLimit: limits.maxMonthlySummaries,
+      ledger,
+      usageRepository,
+      idempotencyKey,
+      now,
+    });
 
+    let primaryError: unknown = null;
     try {
       const pageTextByNumber = new Map<number, string>();
       const extractablePageSet = new Set<number>();
@@ -2719,7 +2984,10 @@ export async function summarizePdfWithGemini(
           const contents = buildSummarySectionPrompt({
             section,
             pages: payload.pages,
-            sourceFormulaCandidates: plan.sourceFormulaCandidates,
+            sectionFormulas: payload.config.includeFormulas
+              ? (plan.sectionFormulaCandidates[section.sectionId] ?? [])
+              : [],
+            includeFormulas: payload.config.includeFormulas,
           });
 
           let rawOutput: GeminiChunkCallOutput;
@@ -3018,7 +3286,7 @@ export async function summarizePdfWithGemini(
       });
 
       // Commit reservation ONLY after Stage 4 final validation succeeds
-      ledger.commitReservation(reservation.reservationId, {
+      const committedRecord = await quotaSlot.commit({
         requestId,
         model,
         inputTokens: totalInputTokens,
@@ -3033,10 +3301,13 @@ export async function summarizePdfWithGemini(
         totalSections,
       });
 
-      const sessionSummariesUsed = ledger.getUserSummaryCount(
-        payload.userId,
-        options.nowProvider?.(),
-      );
+      const sessionSummariesUsed = committedRecord
+        ? committedRecord.summariesUsed
+        : ledger.getUserSummaryCount(payload.userId, now);
+      const sessionSpendUsd = committedRecord
+        ? committedRecord.spendUsd
+        : ledger.getCurrentMonthSpendUsd(now);
+
       return {
         summary: finalizedSummary,
         metadata: finalizedSummary.metadata,
@@ -3047,13 +3318,23 @@ export async function summarizePdfWithGemini(
             0,
             limits.maxMonthlySummaries - sessionSummariesUsed,
           ),
-          sessionSpendUsd: ledger.getCurrentMonthSpendUsd(options.nowProvider?.()),
+          sessionSpendUsd,
           globalMonthlyCeilingUsd: spendingPolicy.monthlyCeilingUsd,
-          usageTrackingConnected: false,
+          usageTrackingConnected: Boolean(usageRepository),
         },
       };
+    } catch (err) {
+      primaryError = err;
+      throw err;
     } finally {
-      ledger.releaseReservation(reservation.reservationId);
+      try {
+        await quotaSlot.release();
+      } catch (releaseErr) {
+        if (!primaryError) {
+          throw releaseErr;
+        }
+        console.warn('[ExamForge] Failed to release quota slot after summary generation error.');
+      }
     }
   } finally {
     lockSet.delete(lockKey);

@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { BookMarked, BookOpen, Eye, FileText, RotateCcw, Search, Trash2, Upload } from 'lucide-react';
+import { BookMarked, BookOpen, Eye, FileText, Loader2, RotateCcw, Search, Trash2, Upload } from 'lucide-react';
 import type { AppRoute, DocumentRecord, ProcessingStatus } from '../types/domain';
 import { DemoNoticeBanner } from '../components/ui/DemoNoticeBanner';
 import { StatusText } from '../components/ui/StatusText';
+import { hasDocumentExtractableText } from '../utils/authIsolation';
 import {
   formatAcademicDate,
   formatCharacterCount,
@@ -11,6 +12,12 @@ import {
 
 interface DocumentsPageProps {
   documents: DocumentRecord[];
+  isAuthenticated?: boolean;
+  isCloudSyncActive?: boolean;
+  isLoadingCloud?: boolean;
+  hasMore?: boolean;
+  isLoadingMore?: boolean;
+  onLoadMore?: () => void;
   onOpenUploadModal: () => void;
   onPreviewDocument: (doc: DocumentRecord) => void;
   onGenerateObj: (doc: DocumentRecord) => void;
@@ -25,6 +32,12 @@ type StatusFilter = 'all' | ProcessingStatus;
 
 export const DocumentsPage: React.FC<DocumentsPageProps> = ({
   documents,
+  isAuthenticated = false,
+  isCloudSyncActive = false,
+  isLoadingCloud = false,
+  hasMore = false,
+  isLoadingMore = false,
+  onLoadMore,
   onOpenUploadModal,
   onPreviewDocument,
   onGenerateObj,
@@ -53,8 +66,16 @@ export const DocumentsPage: React.FC<DocumentsPageProps> = ({
   return (
     <div className="space-y-6">
       <DemoNoticeBanner
-        title="Course Materials & PDF Text Extraction"
-        description="Upload a course PDF to extract multi-page text with PDF.js, inspect extracted pages, and generate OBJ questions, Theory questions, or Smart Summaries. Uploaded documents stay in your current browser session only."
+        title={
+          isAuthenticated && isCloudSyncActive
+            ? 'Course Materials & Cloud-Synced Text Extraction'
+            : 'Course Materials & PDF Text Extraction'
+        }
+        description={
+          isAuthenticated && isCloudSyncActive
+            ? 'Upload a course PDF to extract multi-page text with PDF.js. Document metadata and extracted text chunks sync to your private Firestore account across devices; original binary PDF files remain browser-session-only.'
+            : 'Upload a course PDF to extract multi-page text with PDF.js, inspect extracted pages, and generate OBJ questions, Theory questions, or Smart Summaries. Uploaded documents stay in your current browser session only.'
+        }
       />
 
       {/* Toolbar */}
@@ -114,8 +135,18 @@ export const DocumentsPage: React.FC<DocumentsPageProps> = ({
         </button>
       </div>
 
-      {/* Empty State vs Populated Table */}
-      {filteredDocuments.length === 0 ? (
+      {/* Loading / Empty State vs Populated Table */}
+      {isLoadingCloud && documents.length === 0 ? (
+        <div className="rounded-xl border border-slate-200 bg-white px-6 py-14 text-center dark:border-slate-800 dark:bg-slate-900">
+          <Loader2
+            className="mx-auto h-7 w-7 animate-spin text-blue-700 dark:text-blue-400"
+            aria-hidden="true"
+          />
+          <p className="mt-3 text-sm font-medium text-slate-700 dark:text-slate-300">
+            Loading your saved documents from cloud...
+          </p>
+        </div>
+      ) : filteredDocuments.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-14 text-center dark:border-slate-700 dark:bg-slate-900">
           <FileText
             className="mx-auto h-9 w-9 text-slate-400 dark:text-slate-500"
@@ -140,7 +171,7 @@ export const DocumentsPage: React.FC<DocumentsPageProps> = ({
               <Upload className="h-4 w-4" aria-hidden="true" />
               <span>Upload PDF</span>
             </button>
-            {documents.length === 0 && (
+            {!isAuthenticated && documents.length === 0 && (
               <button
                 type="button"
                 onClick={onRestoreDemoDocuments}
@@ -178,9 +209,14 @@ export const DocumentsPage: React.FC<DocumentsPageProps> = ({
                       </p>
                       <p className="mt-0.5 text-xs text-slate-500 tabular-nums dark:text-slate-400">
                         {doc.fileName} · {doc.pageCount} pages · {formatFileSize(doc.fileSizeBytes)}
-                        {doc.metadata && doc.metadata.extractedTextLength > 0 && (
-                          <> · {formatCharacterCount(doc.metadata.extractedTextLength)}</>
+                        {(doc.extractedTextLength ?? doc.metadata?.extractedTextLength ?? 0) > 0 && (
+                          <> · {formatCharacterCount(doc.extractedTextLength ?? doc.metadata?.extractedTextLength ?? 0)}</>
                         )}
+                        {doc.persistenceStatus === 'firestore_saved'
+                          ? ' · Saved in Cloud'
+                          : doc.isDemonstrationData
+                            ? ' · Demo Preview'
+                            : ' · Session Only'}
                       </p>
                     </td>
                     <td className="px-4 py-3.5">
@@ -199,7 +235,7 @@ export const DocumentsPage: React.FC<DocumentsPageProps> = ({
                     </td>
                     <td className="px-4 py-3.5 text-right">
                       <div className="flex flex-wrap items-center justify-end gap-1.5">
-                        {doc.status === 'ready' && !doc.isDemonstrationData && doc.pages && doc.pages.length > 0 && (
+                        {hasDocumentExtractableText(doc) && (
                           <>
                             <button
                               type="button"
@@ -272,9 +308,19 @@ export const DocumentsPage: React.FC<DocumentsPageProps> = ({
                   </p>
                 </div>
                 <div className="space-y-2.5">
-                  <StatusText status={doc.status} isDemo={doc.isDemonstrationData} />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StatusText status={doc.status} isDemo={doc.isDemonstrationData} />
+                    <span className="text-xs text-slate-500 dark:text-slate-400">
+                      ·{' '}
+                      {doc.persistenceStatus === 'firestore_saved'
+                        ? 'Saved in Cloud'
+                        : doc.isDemonstrationData
+                          ? 'Demo Preview'
+                          : 'Session Only'}
+                    </span>
+                  </div>
                   <div className="grid grid-cols-2 gap-2">
-                    {doc.status === 'ready' && !doc.isDemonstrationData && doc.pages && doc.pages.length > 0 && (
+                    {hasDocumentExtractableText(doc) && (
                       <>
                         <button
                           type="button"
@@ -323,6 +369,20 @@ export const DocumentsPage: React.FC<DocumentsPageProps> = ({
               </li>
             ))}
           </ul>
+
+          {hasMore && onLoadMore && (
+            <div className="border-t border-slate-200 bg-slate-50 px-4 py-3 text-center dark:border-slate-800 dark:bg-slate-950/60">
+              <button
+                type="button"
+                onClick={onLoadMore}
+                disabled={isLoadingMore}
+                className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+              >
+                {isLoadingMore && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                <span>{isLoadingMore ? 'Loading more...' : 'Load More Documents'}</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>

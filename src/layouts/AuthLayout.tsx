@@ -1,5 +1,6 @@
 import React from 'react';
 import { ArrowLeft } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import type { AppRoute, ThemeMode } from '../types/domain';
 import { BrandMark } from '../components/ui/BrandMark';
 import { ThemeToggle } from '../components/ui/ThemeToggle';
@@ -21,6 +22,13 @@ export const AuthLayout: React.FC<AuthLayoutProps> = ({
   onNavigate,
   children,
 }) => {
+  const { isFirebaseConfigured, enterGuestMode } = useAuth();
+
+  const handleContinueAsGuest = () => {
+    enterGuestMode();
+    onNavigate('/dashboard');
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 flex flex-col">
       <header className="border-b border-slate-200 bg-white pt-[env(safe-area-inset-top)] dark:border-slate-800 dark:bg-slate-900">
@@ -63,17 +71,21 @@ export const AuthLayout: React.FC<AuthLayoutProps> = ({
 
             <div className="mt-6 sm:mt-8 border-t border-slate-200 pt-5 sm:pt-6 dark:border-slate-800">
               <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                Public Beta · Session-Only Access
+                {isFirebaseConfigured
+                  ? 'Guest Access · No Sign-In Required'
+                  : 'Public Beta · Session-Only Guest Access'}
               </p>
               <p className="mt-1.5 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-                Firebase Authentication and cloud sync are not active yet in this Public Beta. You can jump straight into the workspace to upload PDFs, generate questions, and export summaries in temporary browser session storage.
+                {isFirebaseConfigured
+                  ? 'Want to explore ExamForge before signing in? Open the guest workspace directly to upload PDFs, generate questions, and export summaries.'
+                  : 'Firebase Authentication is not configured for this environment yet. You can jump straight into the guest workspace to upload PDFs, generate questions, and export summaries in temporary browser session storage.'}
               </p>
               <button
                 type="button"
-                onClick={() => onNavigate('/dashboard')}
+                onClick={handleContinueAsGuest}
                 className="mt-4 inline-flex min-h-11 sm:min-h-10 w-full sm:w-auto items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
               >
-                Open Beta Workspace
+                {isFirebaseConfigured ? 'Continue as Guest' : 'Open Beta Workspace'}
               </button>
             </div>
           </div>

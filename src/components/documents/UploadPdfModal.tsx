@@ -16,6 +16,7 @@ import { validatePdfUploadInput } from '../../utils/validation';
 interface UploadPdfModalProps {
   isOpen: boolean;
   ownerId: string;
+  isCloudSyncActive?: boolean;
   onClose: () => void;
   onAddDocument: (doc: DocumentRecord) => void;
   onPreviewDocument?: (doc: DocumentRecord) => void;
@@ -26,6 +27,7 @@ interface UploadPdfModalProps {
 export const UploadPdfModal: React.FC<UploadPdfModalProps> = ({
   isOpen,
   ownerId,
+  isCloudSyncActive = false,
   onClose,
   onAddDocument,
   onPreviewDocument,
@@ -473,9 +475,16 @@ export const UploadPdfModal: React.FC<UploadPdfModalProps> = ({
         </form>
 
         <div className="flex flex-col gap-2.5 border-t border-slate-200 bg-slate-50 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-6 sm:py-4 dark:border-slate-800 dark:bg-slate-950/60">
-          <span className="font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
-            Uploads: {currentMonthlyUploads} / {limits.maxMonthlyPdfUploads} monthly limit
-          </span>
+          <div className="min-w-0">
+            <span className="block font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
+              Uploads: {currentMonthlyUploads} / {limits.maxMonthlyPdfUploads} monthly limit
+            </span>
+            {isCloudSyncActive && (
+              <span className="mt-0.5 block text-[11px] text-emerald-700 dark:text-emerald-400">
+                Extracted text syncs to cloud; raw PDF binary stays session-only.
+              </span>
+            )}
+          </div>
           <div className="flex w-full items-center gap-2.5 sm:w-auto">
             <button
               type="button"

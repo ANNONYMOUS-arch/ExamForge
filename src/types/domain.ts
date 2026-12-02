@@ -89,6 +89,9 @@ export interface DocumentRecord {
   uploadDate: string;
   status: ProcessingStatus;
   isDemonstrationData: boolean;
+  persistenceStatus?: PersistenceStatus;
+  chunkCount?: number;
+  extractedTextLength?: number;
   metadata?: DocumentMetadata;
   pages?: ExtractedPdfPage[];
   sectionPlan?: ExtractedPdfSectionChunk[];
@@ -703,9 +706,29 @@ export interface GlobalSpendingPolicy {
   perUserGenerationsPerDay: number;
 }
 
+export type AuthActionCode =
+  | 'FIREBASE_NOT_CONNECTED'
+  | 'VALIDATION_ERROR'
+  | 'AUTH_ERROR'
+  | 'NETWORK_ERROR'
+  | 'OK';
+
+export type AuthSessionStatus =
+  | 'loading'
+  | 'authenticated'
+  | 'guest'
+  | 'unauthenticated';
+
+export interface AuthUserSummary {
+  uid: string;
+  email: string | null;
+  displayName: string | null;
+  emailVerified: boolean;
+}
+
 export interface AuthActionResult {
   connected: boolean;
-  code: 'FIREBASE_NOT_CONNECTED' | 'VALIDATION_ERROR' | 'OK';
+  code: AuthActionCode;
   message: string;
 }
 
@@ -716,8 +739,31 @@ export interface BackendHealthStatus {
   geminiModel?: string;
   firebaseAdminConfigured: boolean;
   persistenceMode?: 'session_only' | 'firebase_ready';
+  cloudPersistenceConnected?: boolean;
   usageTrackingConnected: boolean;
   timestamp: string;
+}
+
+export interface PaginatedPersistenceResponse<T> {
+  items: T[];
+  nextCursor: string | null;
+  hasMore: boolean;
+}
+
+export interface SavedVerificationRecordSummary {
+  id: string;
+  ownerId: string;
+  questionSetId: string;
+  documentId: string;
+  documentTitle: string;
+  mode: 'set' | 'single';
+  targetQuestionId?: string;
+  overallStatus: VerificationResponse['overallStatus'];
+  failureReason?: string;
+  results: VerificationQuestionResult[];
+  metadata: VerificationResponse['metadata'];
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface ServerUsageStatusResponse {

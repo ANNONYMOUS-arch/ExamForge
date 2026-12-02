@@ -27,8 +27,10 @@ import type {
   QuestionVerificationRecord,
   ServerUsageStatusResponse,
   TheoryQuestion,
+  VerificationResponse,
   VerificationStatus,
 } from '../../types/domain';
+import { needsDocumentChunkHydration } from '../../utils/authIsolation';
 import { formatAcademicDate } from '../../utils/formatters';
 import {
   acceptProposedCorrectionInSet,
@@ -47,8 +49,16 @@ interface QuestionSetModalProps {
   userId?: string;
   limits?: FreeUsageLimits;
   serverUsage?: ServerUsageStatusResponse | null;
+  isCloudSyncActive?: boolean;
+  onEnsureDocumentChunks?: (doc: DocumentRecord) => Promise<DocumentRecord>;
+  onPersistVerification?: (
+    updatedSet: QuestionSet,
+    response: VerificationResponse,
+    mode: 'set' | 'single',
+    targetQuestionId?: string,
+  ) => void;
   onUsageRefresh?: () => void;
-  onUpdateQuestionSet?: (updated: QuestionSet) => void;
+  onUpdateQuestionSet?: (updated: QuestionSet, options?: { skipCloudSave?: boolean }) => void;
   onVerificationLogged?: (setName: string, courseCode: string, summaryText: string) => void;
   onClose: () => void;
 }
@@ -150,6 +160,9 @@ export const QuestionSetModal: React.FC<QuestionSetModalProps> = ({
   userId,
   limits,
   serverUsage,
+  isCloudSyncActive = false,
+  onEnsureDocumentChunks,
+  onPersistVerification,
   onUsageRefresh,
   onUpdateQuestionSet,
   onVerificationLogged,
@@ -211,6 +224,19 @@ export const QuestionSetModal: React.FC<QuestionSetModalProps> = ({
 
   const objQuestions = questionSet?.objectiveQuestions ?? [];
   const theoryQuestions = questionSet?.theoryQuestions ?? [];
+
+  useEffect(() => {
+    if (
+      questionSet &&
+      sourceDocument &&
+      needsDocumentChunkHydration(sourceDocument) &&
+      onEnsureDocumentChunks
+    ) {
+      void onEnsureDocumentChunks(sourceDocument).catch(() => {
+        // Explicit verification surfaces any hydration error clearly
+      });
+    }
+  }, [questionSet, sourceDocument, onEnsureDocumentChunks]);
 
   const pageTextLookup = useMemo(() => {
     const map = new Map<number, string>();
@@ -292,7 +318,9 @@ export const QuestionSetModal: React.FC<QuestionSetModalProps> = ({
       ? 'Saved in Firestore'
       : questionSet.isDemonstrationData || questionSet.persistenceStatus === 'demonstration'
         ? 'Demonstration Set'
-        : 'Session Only (Unsaved to Cloud)';
+        : isCloudSyncActive
+          ? 'Syncing to Cloud'
+          : 'Session Only (Unsaved to Cloud)';
 
   const handlePracticeOptionSelect = (questionId: string, key: AnswerOptionKey) => {
     if (examSubmitted) return;
@@ -326,12 +354,18 @@ export const QuestionSetModal: React.FC<QuestionSetModalProps> = ({
     setVerificationNotice(null);
 
     try {
+      let sourcePages = sourceDocument?.pages ?? [];
+      if (sourceDocument && needsDocumentChunkHydration(sourceDocument) && onEnsureDocumentChunks) {
+        const hydratedDoc = await onEnsureDocumentChunks(sourceDocument);
+        sourcePages = hydratedDoc.pages ?? [];
+      }
+
       const response = await verifyQuestionSet({
         userId: userId ?? questionSet.ownerId ?? 'demo-student-01',
         questionSetId: questionSet.id,
         documentId: questionSet.documentId,
         documentTitle: questionSet.sourceDocumentName,
-        pages: sourceDocument?.pages ?? [],
+        pages: sourcePages,
         mode,
         targetQuestionId,
         objectiveQuestions: questionSet.objectiveQuestions,
@@ -343,7 +377,8 @@ export const QuestionSetModal: React.FC<QuestionSetModalProps> = ({
         response.results,
         response.metadata.model,
       );
-      onUpdateQuestionSet?.(updated);
+      onUpdateQuestionSet?.(updated, { skipCloudSave: true });
+      onPersistVerification?.(updated, response, mode, targetQuestionId);
 
       // Automatically expand flagged questions so warnings and proposed fixes are visible right away
       setExpandedEvidence((prev) => {

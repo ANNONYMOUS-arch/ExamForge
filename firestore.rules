@@ -6,8 +6,12 @@ service cloud.firestore {
       return request.auth != null && request.auth.uid != null;
     }
 
-    function isOwner(ownerId) {
-      return isSignedIn() && request.auth.uid == ownerId;
+    function isUserOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(value) {
+      return value is string && value.matches('^[A-Za-z0-9_-]{1,128}$');
     }
 
     function hasNoBinaryPayload() {
@@ -15,42 +19,181 @@ service cloud.firestore {
         && !('pdfBinary' in request.resource.data)
         && !('rawBytes' in request.resource.data)
         && !('arrayBuffer' in request.resource.data)
-        && !('base64Data' in request.resource.data);
+        && !('base64Data' in request.resource.data)
+        && !('fileBuffer' in request.resource.data)
+        && !('pdfBuffer' in request.resource.data)
+        && !('blob' in request.resource.data)
+        && !('rawPdf' in request.resource.data)
+        && !('pdfBytes' in request.resource.data)
+        && !('fileData' in request.resource.data);
     }
 
-    // Uploaded PDF metadata (raw PDF binaries belong exclusively in Firebase Storage)
-    match /documents/{documentId} {
-      allow read: if isOwner(resource.data.ownerUserId);
-      allow create: if isOwner(request.resource.data.ownerUserId)
-        && hasNoBinaryPayload()
-        && request.resource.data.fileType == 'application/pdf'
-        && request.resource.data.fileSizeBytes is int
-        && request.resource.data.fileSizeBytes > 0
-        && request.resource.data.fileSizeBytes <= 15 * 1024 * 1024
-        && request.resource.data.storagePath is string
-        && request.resource.data.storagePath.matches('^users/' + request.auth.uid + '/pdfs/' + documentId + '/.+\\.pdf$');
-      allow update: if isOwner(resource.data.ownerUserId)
-        && request.resource.data.ownerUserId == resource.data.ownerUserId
-        && hasNoBinaryPayload();
-      allow delete: if isOwner(resource.data.ownerUserId);
+    // UID-scoped persistent user study workspace
+    match /users/{userId} {
+      allow read, write: if false;
+
+      // Saved document metadata (raw binary PDFs are never stored in Firestore)
+      match /documents/{documentId} {
+        allow read: if isUserOwner(userId) && isValidId(documentId);
+        allow create: if isUserOwner(userId)
+          && isValidId(documentId)
+          && hasNoBinaryPayload()
+          && !('pages' in request.resource.data)
+          && request.resource.data.id == documentId
+          && request.resource.data.ownerId == userId
+          && request.resource.data.isDemonstrationData == false
+          && request.resource.data.persistenceStatus == 'firestore_saved'
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.name.size() <= 300
+          && request.resource.data.fileName is string
+          && request.resource.data.fileSizeBytes is int
+          && request.resource.data.fileSizeBytes > 0
+          && request.resource.data.pageCount is int
+          && request.resource.data.pageCount >= 1
+          && request.resource.data.chunkCount is int
+          && request.resource.data.chunkCount >= 0
+          && request.resource.data.chunkCount <= 100
+          && request.resource.data.createdAt is string
+          && request.resource.data.updatedAt is string;
+        allow update: if isUserOwner(userId)
+          && isValidId(documentId)
+          && hasNoBinaryPayload()
+          && !('pages' in request.resource.data)
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.ownerId == userId
+          && request.resource.data.ownerId == resource.data.ownerId
+          && request.resource.data.isDemonstrationData == false
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.persistenceStatus == 'firestore_saved';
+        allow delete: if isUserOwner(userId) && isValidId(documentId);
+
+        // Bounded extracted text chunks for each saved PDF document
+        match /textChunks/{chunkId} {
+          allow read: if isUserOwner(userId) && isValidId(documentId) && isValidId(chunkId);
+          allow create: if isUserOwner(userId)
+            && isValidId(documentId)
+            && isValidId(chunkId)
+            && hasNoBinaryPayload()
+            && request.resource.data.ownerId == userId
+            && request.resource.data.documentId == documentId
+            && request.resource.data.chunkIndex is int
+            && request.resource.data.chunkIndex >= 0
+            && request.resource.data.chunkIndex < 100
+            && request.resource.data.pages is list
+            && request.resource.data.utf8Bytes is int
+            && request.resource.data.utf8Bytes <= 200000;
+          allow update: if isUserOwner(userId)
+            && isValidId(documentId)
+            && isValidId(chunkId)
+            && hasNoBinaryPayload()
+            && request.resource.data.ownerId == userId
+            && request.resource.data.ownerId == resource.data.ownerId
+            && request.resource.data.documentId == documentId
+            && request.resource.data.documentId == resource.data.documentId
+            && request.resource.data.chunkIndex == resource.data.chunkIndex
+            && request.resource.data.pages is list
+            && request.resource.data.utf8Bytes is int
+            && request.resource.data.utf8Bytes <= 200000;
+          allow delete: if isUserOwner(userId) && isValidId(documentId) && isValidId(chunkId);
+        }
+      }
+
+      // Saved OBJ and Theory question sets (including applied verification state)
+      match /questionSets/{questionSetId} {
+        allow read: if isUserOwner(userId) && isValidId(questionSetId);
+        allow create: if isUserOwner(userId)
+          && isValidId(questionSetId)
+          && hasNoBinaryPayload()
+          && request.resource.data.id == questionSetId
+          && request.resource.data.ownerId == userId
+          && request.resource.data.isDemonstrationData == false
+          && request.resource.data.persistenceStatus == 'firestore_saved'
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.name.size() <= 300
+          && request.resource.data.documentId is string
+          && request.resource.data.objectiveQuestions is list
+          && request.resource.data.theoryQuestions is list
+          && request.resource.data.createdAt is string
+          && request.resource.data.updatedAt is string;
+        allow update: if isUserOwner(userId)
+          && isValidId(questionSetId)
+          && hasNoBinaryPayload()
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.ownerId == userId
+          && request.resource.data.ownerId == resource.data.ownerId
+          && request.resource.data.isDemonstrationData == false
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.persistenceStatus == 'firestore_saved';
+        allow delete: if isUserOwner(userId) && isValidId(questionSetId);
+      }
+
+      // Saved Smart PDF Summaries
+      match /summaries/{summaryId} {
+        allow read: if isUserOwner(userId) && isValidId(summaryId);
+        allow create: if isUserOwner(userId)
+          && isValidId(summaryId)
+          && hasNoBinaryPayload()
+          && request.resource.data.id == summaryId
+          && request.resource.data.ownerId == userId
+          && request.resource.data.isDemonstrationData == false
+          && request.resource.data.persistenceStatus == 'firestore_saved'
+          && request.resource.data.documentId is string
+          && request.resource.data.title is string
+          && request.resource.data.title.size() > 0
+          && request.resource.data.title.size() <= 300
+          && request.resource.data.format in ['quick', 'detailed', 'chapter_by_chapter', 'revision_notes', 'simplified']
+          && request.resource.data.sections is list
+          && request.resource.data.createdAt is string
+          && request.resource.data.updatedAt is string;
+        allow update: if isUserOwner(userId)
+          && isValidId(summaryId)
+          && hasNoBinaryPayload()
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.ownerId == userId
+          && request.resource.data.ownerId == resource.data.ownerId
+          && request.resource.data.isDemonstrationData == false
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.persistenceStatus == 'firestore_saved';
+        allow delete: if isUserOwner(userId) && isValidId(summaryId);
+      }
+
+      // Saved Answer Verification results
+      match /verificationResults/{verificationId} {
+        allow read: if isUserOwner(userId) && isValidId(verificationId);
+        allow create: if isUserOwner(userId)
+          && isValidId(verificationId)
+          && hasNoBinaryPayload()
+          && request.resource.data.id == verificationId
+          && request.resource.data.ownerId == userId
+          && isValidId(request.resource.data.questionSetId)
+          && request.resource.data.documentId is string
+          && request.resource.data.results is list
+          && request.resource.data.overallStatus in ['completed', 'partial_failure', 'failed']
+          && request.resource.data.createdAt is string
+          && request.resource.data.updatedAt is string;
+        allow update: if isUserOwner(userId)
+          && isValidId(verificationId)
+          && hasNoBinaryPayload()
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.ownerId == userId
+          && request.resource.data.ownerId == resource.data.ownerId
+          && request.resource.data.questionSetId == resource.data.questionSetId
+          && request.resource.data.documentId == resource.data.documentId
+          && request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isUserOwner(userId) && isValidId(verificationId);
+      }
     }
 
-    // Saved Smart PDF Summaries scoped strictly to ownerUserId
-    match /summaries/{summaryId} {
-      allow read: if isOwner(resource.data.ownerUserId);
-      allow create: if isOwner(request.resource.data.ownerUserId)
-        && request.resource.data.sourceDocumentId is string
-        && request.resource.data.summaryTitle is string
-        && request.resource.data.summaryFormat in ['quick', 'detailed', 'chapter_by_chapter', 'revision_notes', 'simplified'];
-      allow update: if isOwner(resource.data.ownerUserId)
-        && request.resource.data.ownerUserId == resource.data.ownerUserId;
-      allow delete: if isOwner(resource.data.ownerUserId);
-    }
-
-    // Monthly usage records: readable only by owner, written exclusively via server Admin SDK
+    // Monthly usage records: server Admin SDK only (clients read usage via /api/usage)
     match /usageRecords/{recordId} {
-      allow read: if isOwner(resource.data.ownerUserId);
-      allow write: if false;
+      allow read, write: if false;
+    }
+
+    // Idempotency markers for server-side usage reservations: server Admin SDK only
+    match /usageRequests/{requestId} {
+      allow read, write: if false;
     }
 
     // Deny any unmatched paths by default

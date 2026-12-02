@@ -1,6 +1,8 @@
-import React, { useState } from 'react';
-import { CheckCircle2, HelpCircle, Moon, Shield, Sun, User } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { CheckCircle2, HelpCircle, LogIn, LogOut, Moon, Shield, Sun, User } from 'lucide-react';
 import type {
+  AppRoute,
+  AuthSessionStatus,
   BackendHealthStatus,
   FreeUsageLimits,
   GlobalSpendingPolicy,
@@ -20,6 +22,11 @@ interface SettingsPageProps {
   spendingPolicy: GlobalSpendingPolicy;
   backendHealth: BackendHealthStatus | null;
   serverUsage?: ServerUsageStatusResponse | null;
+  authStatus?: AuthSessionStatus;
+  authEmail?: string | null;
+  isFirebaseClientConfigured?: boolean;
+  onLogout?: () => Promise<void> | void;
+  onNavigate?: (to: AppRoute) => void;
 }
 
 type SettingsSection = 'profile' | 'theme' | 'account' | 'support';
@@ -33,6 +40,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   spendingPolicy,
   backendHealth,
   serverUsage,
+  authStatus = 'guest',
+  authEmail,
+  isFirebaseClientConfigured = false,
+  onLogout,
+  onNavigate,
 }) => {
   const [activeSection, setActiveSection] = useState<SettingsSection>('profile');
 
@@ -48,6 +60,30 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     department?: string;
   }>({});
   const [savedFeedback, setSavedFeedback] = useState(false);
+  const [isSigningOut, setIsSigningOut] = useState(false);
+
+  useEffect(() => {
+    setFullName(profile.fullName);
+    setUniversityName(profile.universityName);
+    setFaculty(profile.faculty);
+    setDepartment(profile.department);
+    setLevel(profile.level);
+    setErrors({});
+    setSavedFeedback(false);
+  }, [profile.id, profile.fullName, profile.universityName, profile.faculty, profile.department, profile.level]);
+
+  const isAuthenticated = authStatus === 'authenticated';
+  const displayedEmail = (isAuthenticated ? authEmail : null) || profile.universityEmail;
+
+  const handleSignOut = async () => {
+    if (!onLogout) return;
+    setIsSigningOut(true);
+    try {
+      await onLogout();
+    } finally {
+      setIsSigningOut(false);
+    }
+  };
 
   const handleProfileSave = (event: React.FormEvent) => {
     event.preventDefault();
@@ -338,21 +374,49 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           <section className="space-y-6">
             <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
               <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-slate-50">
-                Account & Integration Status
+                Account &amp; Integration Status
               </h2>
               <dl className="mt-4 divide-y divide-slate-200 text-sm dark:divide-slate-800">
                 <div className="flex flex-col gap-1 py-3 sm:flex-row sm:justify-between sm:gap-4">
-                  <dt className="text-slate-500 dark:text-slate-400">Preview Email</dt>
+                  <dt className="text-slate-500 dark:text-slate-400">Account Mode</dt>
+                  <dd
+                    className={`font-medium ${
+                      isAuthenticated
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-amber-700 dark:text-amber-400'
+                    }`}
+                  >
+                    {isAuthenticated
+                      ? 'Authenticated Account'
+                      : 'Guest / Demo Mode (Session-Only)'}
+                  </dd>
+                </div>
+                <div className="flex flex-col gap-1 py-3 sm:flex-row sm:justify-between sm:gap-4">
+                  <dt className="text-slate-500 dark:text-slate-400">
+                    {isAuthenticated ? 'Account Email' : 'Guest Preview Email'}
+                  </dt>
                   <dd className="font-medium text-slate-900 break-all sm:break-normal dark:text-slate-100">
-                    {profile.universityEmail}
+                    {displayedEmail || 'Not set'}
                   </dd>
                 </div>
                 <div className="flex flex-col gap-1 py-3 sm:flex-row sm:justify-between sm:gap-4">
                   <dt className="text-slate-500 dark:text-slate-400">Firebase Authentication</dt>
-                  <dd className="font-medium text-amber-700 dark:text-amber-400">
-                    {backendHealth?.firebaseAdminConfigured
-                      ? 'Configured'
-                      : 'Not active yet (Public Beta)'}
+                  <dd
+                    className={`font-medium ${
+                      isAuthenticated || (isFirebaseClientConfigured && backendHealth?.firebaseAdminConfigured)
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-amber-700 dark:text-amber-400'
+                    }`}
+                  >
+                    {isAuthenticated
+                      ? 'Signed In (Firebase Auth)'
+                      : isFirebaseClientConfigured
+                        ? backendHealth?.firebaseAdminConfigured
+                          ? 'Configured (Using Guest Mode)'
+                          : 'Client Configured (Guest Mode Active)'
+                        : backendHealth?.firebaseAdminConfigured
+                          ? 'Server Configured (Client Pending)'
+                          : 'Not active yet (Public Beta)'}
                   </dd>
                 </div>
                 <div className="flex flex-col gap-1 py-3 sm:flex-row sm:justify-between sm:gap-4">
@@ -365,13 +429,58 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 </div>
                 <div className="flex flex-col gap-1 py-3 sm:flex-row sm:justify-between sm:gap-4">
                   <dt className="text-slate-500 dark:text-slate-400">Persistence &amp; Cloud Sync</dt>
-                  <dd className="font-medium text-amber-700 dark:text-amber-400">
-                    {backendHealth?.usageTrackingConnected
-                      ? 'Active'
-                      : `Public Beta (Session-Only Persistence · ${serverUsage?.monthKey ?? 'UTC month'})`}
+                  <dd
+                    className={`font-medium ${
+                      isAuthenticated &&
+                      (serverUsage?.persistenceMode === 'firebase_ready' ||
+                        backendHealth?.persistenceMode === 'firebase_ready')
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-amber-700 dark:text-amber-400'
+                    }`}
+                  >
+                    {isAuthenticated &&
+                    (serverUsage?.persistenceMode === 'firebase_ready' ||
+                      backendHealth?.persistenceMode === 'firebase_ready')
+                      ? `Cloud Persistence Active (Firestore) · ${serverUsage?.monthKey ?? 'UTC month'}`
+                      : backendHealth?.usageTrackingConnected && isAuthenticated
+                        ? `Usage Tracked · Session Data · ${serverUsage?.monthKey ?? 'UTC month'}`
+                        : `Session-Only Persistence · ${serverUsage?.monthKey ?? 'UTC month'}`}
                   </dd>
                 </div>
               </dl>
+
+              <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4 dark:border-slate-800">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {isAuthenticated
+                    ? serverUsage?.persistenceMode === 'firebase_ready' ||
+                      backendHealth?.persistenceMode === 'firebase_ready'
+                      ? 'Extracted PDF text, question sets, verifications, and summaries sync privately to Firestore (raw binary PDFs remain browser-session-only). Signing out clears private in-memory state.'
+                      : 'Signing out clears private session records from memory and returns to the sign-in screen.'
+                    : 'Guest mode stores sample and session items locally without requiring an account.'}
+                </p>
+                {isAuthenticated && onLogout ? (
+                  <button
+                    type="button"
+                    onClick={handleSignOut}
+                    disabled={isSigningOut}
+                    className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-red-300 bg-white px-4 py-2 text-sm font-medium text-red-700 transition-colors hover:bg-red-50 disabled:opacity-60 dark:border-red-900/60 dark:bg-slate-950 dark:text-red-400 dark:hover:bg-red-950/40 whitespace-nowrap"
+                  >
+                    <LogOut className="h-4 w-4" aria-hidden="true" />
+                    <span>{isSigningOut ? 'Signing Out...' : 'Sign Out'}</span>
+                  </button>
+                ) : (
+                  onNavigate && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('/login')}
+                      className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                    >
+                      <LogIn className="h-4 w-4" aria-hidden="true" />
+                      <span>Sign In / Create Account</span>
+                    </button>
+                  )
+                )}
+              </div>
             </div>
 
             <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
@@ -476,7 +585,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   How is my study data stored right now?
                 </h3>
                 <p className="mt-1 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-                  Persistence is currently session-only: uploaded PDFs and generated question sets or summaries do not persist permanently across browser reloads or server restarts, and server usage counters may reset when the backend restarts. Permanent student accounts and cloud synchronization are not available yet.
+                  {isAuthenticated &&
+                  (serverUsage?.persistenceMode === 'firebase_ready' ||
+                    backendHealth?.persistenceMode === 'firebase_ready')
+                    ? 'Your signed-in account stores document metadata, chunked extracted PDF text, OBJ & Theory question sets, verification results, and Smart PDF Summaries privately in Firestore across sessions and devices. Original binary PDF files stay browser-session-only.'
+                    : 'In Guest mode (or when cloud persistence is not configured), uploaded PDFs, question sets, and summaries remain in your active browser session only.'}
                 </p>
               </div>
               <div>

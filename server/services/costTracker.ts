@@ -436,6 +436,16 @@ export class SessionUsageLedger {
     );
   }
 
+  recordExternalSpend(estimatedCostUsd: number, now?: Date): void {
+    const safeCost = Number.isFinite(estimatedCostUsd) && estimatedCostUsd > 0 ? estimatedCostUsd : 0;
+    if (safeCost <= 0) return;
+    const monthKey = getUtcMonthKey(now ?? this.nowProvider());
+    this.spendByMonth.set(
+      monthKey,
+      Number(((this.spendByMonth.get(monthKey) ?? 0) + safeCost).toFixed(6)),
+    );
+  }
+
   private recordDirectSuccess(
     kind: UsageQuotaKind,
     input: {
