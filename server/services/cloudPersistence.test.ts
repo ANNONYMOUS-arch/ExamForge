@@ -20,6 +20,10 @@ import {
   type CloudCollectionQueryOptions,
   type CloudPersistenceClientLike,
 } from './cloudPersistenceRepository';
+import {
+  adaptAdminFirestoreToCloudPersistenceClient,
+  adaptAdminFirestoreToUsageClient,
+} from './firebaseAdmin';
 import type {
   FirestoreTransactionLike,
   FirestoreUsageClientLike,
@@ -888,4 +892,110 @@ test('20: firestore.rules enforces strict UID isolation, immutable ownership, bi
   assert.match(rules, /match \/usageRecords\/\{recordId\}\s*\{\s*allow read, write: if false;\s*\}/);
   assert.match(rules, /match \/usageRequests\/\{requestId\}\s*\{\s*allow read, write: if false;\s*\}/);
   assert.match(rules, /match \/\{document=\*\*\}\s*\{\s*allow read, write: if false;\s*\}/);
+});
+
+test('21: Firestore health-check probes use non-reserved examforge-healthcheck ID across Admin adapters, repository fallbacks, and source files', async () => {
+  const probedPaths: string[] = [];
+  const fakeAdminDb = {
+    doc(fullPath: string) {
+      probedPaths.push(fullPath);
+      const docId = fullPath.split('/').pop() ?? '';
+      return {
+        id: docId,
+        path: fullPath,
+        async get() {
+          if (/^__.*__$/.test(docId)) {
+            throw Object.assign(
+              new Error(`Invalid document ID "${docId}": reserved __*__ pattern`),
+              { name: 'FirebaseFirestoreError', code: 3 },
+            );
+          }
+          return { exists: false, id: docId, data: () => undefined };
+        },
+      };
+    },
+    collection(colPath: string) {
+      return { path: colPath };
+    },
+    batch() {
+      return { set() {}, delete() {}, async commit() {} };
+    },
+    async runTransaction<T>(fn: (tx: unknown) => Promise<T>): Promise<T> {
+      return fn({
+        async get() {
+          return { exists: false, data: () => undefined };
+        },
+        set() {},
+      });
+    },
+  };
+
+  const adaptedUsage = adaptAdminFirestoreToUsageClient(fakeAdminDb as never);
+  const adaptedCloud = adaptAdminFirestoreToCloudPersistenceClient(fakeAdminDb as never);
+
+  assert.equal(await adaptedUsage.verifyConnection!(), true);
+  assert.equal(await adaptedCloud.verifyConnection!(), true);
+  assert.deepEqual(probedPaths, [
+    'usageRecords/examforge-healthcheck',
+    'users/examforge-healthcheck',
+  ]);
+
+  // Fallback path on CloudPersistenceRepository (when verifyConnection is not defined on client)
+  const fallbackProbedPaths: string[] = [];
+  const fallbackCloudRepo = new FirestoreCloudPersistenceRepository({
+    doc(fullPath: string) {
+      fallbackProbedPaths.push(fullPath);
+      const docId = fullPath.split('/').pop() ?? '';
+      return {
+        id: docId,
+        path: fullPath,
+        async get() {
+          if (/^__.*__$/.test(docId)) {
+            throw new Error(`Invalid reserved doc ID: ${docId}`);
+          }
+          return { exists: false, id: docId, data: () => undefined };
+        },
+        async set() {},
+        async delete() {},
+      };
+    },
+    async listCollection() {
+      return [];
+    },
+    async listSubcollection() {
+      return [];
+    },
+    async batchWrite() {},
+  });
+
+  assert.equal(await fallbackCloudRepo.verifyUsable(), true);
+  assert.deepEqual(fallbackProbedPaths, ['users/examforge-healthcheck']);
+
+  // Confirm no source file in server/ or src/ retains the reserved health-check ID
+  const reservedId = `__${'healthcheck'}__`;
+  const walkTsFiles = (dir: string): string[] => {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    const files: string[] = [];
+    for (const entry of entries) {
+      if (entry.name === 'node_modules' || entry.name === 'dist') continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        files.push(...walkTsFiles(full));
+      } else if (entry.name.endsWith('.ts') || entry.name.endsWith('.tsx')) {
+        files.push(full);
+      }
+    }
+    return files;
+  };
+
+  for (const filePath of [
+    ...walkTsFiles(path.resolve(process.cwd(), 'server')),
+    ...walkTsFiles(path.resolve(process.cwd(), 'src')),
+  ]) {
+    const content = fs.readFileSync(filePath, 'utf8');
+    assert.ok(
+      !content.includes(reservedId),
+      `Unexpected reserved health-check ID found in ${filePath}`,
+    );
+  }
 });

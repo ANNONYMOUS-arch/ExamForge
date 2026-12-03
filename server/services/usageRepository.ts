@@ -351,7 +351,7 @@ export class FirestoreUsageRepository implements UsageRepository {
         if (typeof this.firestore.verifyConnection === 'function') {
           ok = await this.firestore.verifyConnection();
         } else {
-          const probeRef = this.firestore.doc(this.collectionPath, '__healthcheck__');
+          const probeRef = this.firestore.doc(this.collectionPath, 'examforge-healthcheck');
           await this.firestore.runTransaction(async (tx) => {
             await tx.get(probeRef);
             return true;

@@ -144,7 +144,7 @@ export function adaptAdminFirestoreToUsageClient(db: Firestore): FirestoreUsageC
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         await Promise.race([
-          db.doc('usageRecords/__healthcheck__').get(),
+          db.doc('usageRecords/examforge-healthcheck').get(),
           new Promise<never>((_resolve, reject) => {
             timer = setTimeout(() => reject(new Error('Firestore probe timed out')), 2_500);
           }),
@@ -272,7 +272,7 @@ export function adaptAdminFirestoreToCloudPersistenceClient(
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         await Promise.race([
-          db.doc('users/__healthcheck__').get(),
+          db.doc('users/examforge-healthcheck').get(),
           new Promise<never>((_resolve, reject) => {
             timer = setTimeout(() => reject(new Error('Firestore probe timed out')), 2_500);
           }),

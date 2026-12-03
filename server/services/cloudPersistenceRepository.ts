@@ -562,7 +562,7 @@ export class FirestoreCloudPersistenceRepository {
     }
 
     try {
-      await this.client.doc('users/__healthcheck__').get();
+      await this.client.doc('users/examforge-healthcheck').get();
       this.lastVerifyOk = true;
       this.lastVerifiedAt = now;
       return true;

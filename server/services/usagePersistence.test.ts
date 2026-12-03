@@ -980,16 +980,28 @@ test('12 & 14. Firestore failures fail closed with 503 USAGE_PERSISTENCE_ERROR (
   }
 });
 
-test('15. adaptAdminFirestoreToUsageClient bridges Admin SDK single-arg doc paths, transactions, and healthcheck probe', async () => {
+test('15. adaptAdminFirestoreToUsageClient and fallback probe use examforge-healthcheck (never reserved __*__ IDs)', async () => {
   const adminStore = new Map<string, Record<string, unknown>>();
+  const probedPaths: string[] = [];
   let failProbe = false;
+
+  const assertNonReservedFirestoreId = (fullPath: string) => {
+    const docId = fullPath.split('/').pop() ?? '';
+    if (/^__.*__$/.test(docId)) {
+      throw Object.assign(new Error(`Invalid document ID "${docId}": reserved pattern`), {
+        code: 3,
+      });
+    }
+  };
 
   const fakeAdminFirestore = {
     doc(fullPath: string) {
+      probedPaths.push(fullPath);
       return {
         id: fullPath.split('/').pop() ?? '',
         path: fullPath,
         async get() {
+          assertNonReservedFirestoreId(fullPath);
           if (failProbe) throw new Error('Network unreachable');
           const data = adminStore.get(fullPath);
           return { exists: Boolean(data), data: () => (data ? { ...data } : undefined) };
@@ -1002,6 +1014,7 @@ test('15. adaptAdminFirestoreToUsageClient bridges Admin SDK single-arg doc path
     async runTransaction<T>(fn: (tx: { get: (ref: { path: string }) => Promise<unknown>; set: (ref: { path: string }, data: Record<string, unknown>, opts?: { merge?: boolean }) => void }) => Promise<T>): Promise<T> {
       return fn({
         async get(ref) {
+          assertNonReservedFirestoreId(ref.path);
           const val = adminStore.get(ref.path);
           return { exists: Boolean(val), data: () => (val ? { ...val } : undefined) };
         },
@@ -1022,6 +1035,22 @@ test('15. adaptAdminFirestoreToUsageClient bridges Admin SDK single-arg doc path
   });
 
   assert.equal(await repo.verifyUsable(), true);
+  assert.ok(probedPaths.includes('usageRecords/examforge-healthcheck'));
+  assert.ok(!probedPaths.some((p) => p.includes('__' + 'healthcheck__')));
+
+  // Fallback usage repository probe (when verifyConnection is not defined on client)
+  const fallbackProbedPaths: string[] = [];
+  const fallbackRepo = new FirestoreUsageRepository({
+    doc(collectionPath: string, docId: string) {
+      const fullPath = `${collectionPath}/${docId}`;
+      fallbackProbedPaths.push(fullPath);
+      return { id: docId, path: fullPath };
+    },
+    runTransaction: fakeAdminFirestore.runTransaction as never,
+  });
+  assert.equal(await fallbackRepo.verifyUsable(), true);
+  assert.deepEqual(fallbackProbedPaths, ['usageRecords/examforge-healthcheck']);
+
   const reserved = await repo.reserveAndCommit({
     userId: 'uid-admin-adapter',
     kind: 'summary',
