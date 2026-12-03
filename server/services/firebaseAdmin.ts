@@ -83,6 +83,44 @@ const DEFAULT_FIREBASE_SDK: FirebaseAdminSdkAdapter = {
 const defaultInstanceByAppKey = new Map<string, CachedFirebaseAdminInstance>();
 const failedCredentialFingerprints = new Set<string>();
 
+function extractFirestoreProbeErrorDetails(error: unknown): {
+  name: string;
+  code: string | number | null;
+  message: string;
+} {
+  const errObj =
+    error && typeof error === 'object' ? (error as Record<string, unknown>) : null;
+  const name =
+    error instanceof Error
+      ? error.name || 'Error'
+      : typeof errObj?.name === 'string' && errObj.name
+        ? errObj.name
+        : 'UnknownError';
+  const rawCode = errObj?.code;
+  const code =
+    typeof rawCode === 'string' || typeof rawCode === 'number' ? rawCode : null;
+  const rawMessage =
+    error instanceof Error
+      ? error.message
+      : typeof errObj?.message === 'string'
+        ? errObj.message
+        : typeof error === 'string'
+          ? error
+          : 'Unknown Firestore connection error';
+  const message = rawMessage
+    .replace(
+      /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+      '[REDACTED_PRIVATE_KEY]',
+    )
+    .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED_TOKEN]');
+
+  return {
+    name,
+    code,
+    message: message || 'Unknown Firestore connection error',
+  };
+}
+
 export function adaptAdminFirestoreToUsageClient(db: Firestore): FirestoreUsageClientLike {
   return {
     doc(collectionPath: string, docId: string): FirestoreDocRefLike<any> {
@@ -112,7 +150,12 @@ export function adaptAdminFirestoreToUsageClient(db: Firestore): FirestoreUsageC
           }),
         ]);
         return true;
-      } catch {
+      } catch (error) {
+        const details = extractFirestoreProbeErrorDetails(error);
+        console.warn(
+          '[ExamForge] Firestore verifyConnection() failed (usage client):',
+          details,
+        );
         return false;
       } finally {
         if (timer) clearTimeout(timer);
@@ -235,7 +278,12 @@ export function adaptAdminFirestoreToCloudPersistenceClient(
           }),
         ]);
         return true;
-      } catch {
+      } catch (error) {
+        const details = extractFirestoreProbeErrorDetails(error);
+        console.warn(
+          '[ExamForge] Firestore verifyConnection() failed (cloud persistence client):',
+          details,
+        );
         return false;
       } finally {
         if (timer) clearTimeout(timer);
