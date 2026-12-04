@@ -694,12 +694,12 @@ test('13-19: Express /api/persistence/* endpoints enforce auth, cross-user isola
     assert.match(corsOpt.headers.get('access-control-allow-headers') ?? '', /Authorization/);
     assert.match(corsOpt.headers.get('access-control-allow-headers') ?? '', /Idempotency-Key/);
 
-    // Guest/anon caller blocked from /api/persistence/* while /api/usage keeps Guest session_only
+    // Guest/anon caller blocked from /api/persistence/* while /api/usage reflects active guest persistence
     const guestUsage = await fetch(`${baseUrl}/api/usage`);
     assert.equal(guestUsage.status, 200);
     const guestCookie = (guestUsage.headers.get('set-cookie') ?? '').split(';')[0];
     const guestUsageJson = (await guestUsage.json()) as { persistenceMode: string };
-    assert.equal(guestUsageJson.persistenceMode, 'session_only');
+    assert.equal(guestUsageJson.persistenceMode, 'firebase_ready');
 
     const guestDocs = await fetch(`${baseUrl}/api/persistence/documents`, {
       headers: { Cookie: guestCookie },

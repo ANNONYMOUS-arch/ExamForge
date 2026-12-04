@@ -513,8 +513,8 @@ export const GenerateObjModal: React.FC<GenerateObjModalProps> = ({
                   </p>
                   <p className="mt-0.5 text-xs text-emerald-800 dark:text-emerald-300">
                     {isCloudSyncActive
-                      ? 'Saving automatically to your cloud question library.'
-                      : 'Stored in your current browser session (Session Only · cleared on reload).'}
+                      ? 'Saving automatically to your active workspace library.'
+                      : 'Stored in your current browser session.'}
                   </p>
                 </div>
               </div>

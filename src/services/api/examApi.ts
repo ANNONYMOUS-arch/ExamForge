@@ -18,6 +18,11 @@ import {
   DEFAULT_GLOBAL_SPENDING_POLICY,
 } from '../../config/usagePolicy';
 import { firebaseAuthService } from '../firebase/authService';
+import {
+  getGuestSessionHeaderMap,
+  notifyGuestSessionExpired,
+  updateRotatedGuestFallback,
+} from './guestSessionClient';
 
 export type ApiAuthTokenProvider = (forceRefresh?: boolean) => Promise<string | null>;
 
@@ -32,6 +37,13 @@ export function setApiAuthTokenProvider(provider: ApiAuthTokenProvider | null): 
 
 export function resetApiAuthTokenProvider(): void {
   activeAuthTokenProvider = DEFAULT_TOKEN_PROVIDER;
+}
+
+function createClientIdempotencyKey(): string {
+  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  return `ef-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
 export class ExamApiError extends Error {
@@ -58,6 +70,14 @@ export function resolveApiUrl(
   try {
     const parsed = new URL(trimmedBase);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return normalizedPath;
+    }
+    if (
+      typeof window !== 'undefined' &&
+      (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') &&
+      parsed.hostname !== 'localhost' &&
+      parsed.hostname !== '127.0.0.1'
+    ) {
       return normalizedPath;
     }
     return `${parsed.origin}${parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, '')}${normalizedPath}`;
@@ -106,6 +126,7 @@ export async function fetchWithDynamicFirebaseAuth(
 ): Promise<{ response: Response; usedBearerAuth: boolean }> {
   const authHeaders = await resolveAuthHeaderMap(false);
   const usedBearerAuth = Boolean(authHeaders.Authorization);
+  const guestHeaders = usedBearerAuth ? {} : getGuestSessionHeaderMap();
   const buildInit = (extraHeaders: Record<string, string>): RequestInit => {
     const baseHeaders =
       init.headers && !(init.headers instanceof Headers) && !Array.isArray(init.headers)
@@ -123,7 +144,10 @@ export async function fetchWithDynamicFirebaseAuth(
 
   let response: Response;
   try {
-    response = await fetch(resolveApiUrl(endpointPath), buildInit(authHeaders));
+    response = await fetch(
+      resolveApiUrl(endpointPath),
+      buildInit({ ...guestHeaders, ...authHeaders }),
+    );
   } catch {
     throw new ExamApiError(
       'Unable to reach the ExamForge server. Verify your connection and retry.',
@@ -132,6 +156,8 @@ export async function fetchWithDynamicFirebaseAuth(
       true,
     );
   }
+
+  updateRotatedGuestFallback(response.headers);
 
   if (response.status === 401 && usedBearerAuth) {
     const refreshedHeaders = await resolveAuthHeaderMap(true);
@@ -152,6 +178,24 @@ export async function fetchWithDynamicFirebaseAuth(
         'NETWORK_ERROR',
         true,
       );
+    }
+  } else if (response.status === 401 && !usedBearerAuth) {
+    try {
+      const cloned = response.clone();
+      const errBody = (await cloned.json()) as { code?: string; error?: string };
+      if (
+        errBody.code === 'GUEST_SESSION_EXPIRED' ||
+        errBody.code === 'GUEST_SESSION_REVOKED' ||
+        errBody.code === 'INVALID_GUEST_SESSION' ||
+        errBody.code === 'GUEST_SESSION_REQUIRED'
+      ) {
+        notifyGuestSessionExpired(
+          errBody.code,
+          errBody.error ?? 'Your demo workspace session is no longer active.',
+        );
+      }
+    } catch {
+      // Ignore JSON parsing failures on non-JSON error responses
     }
   }
 
@@ -211,7 +255,7 @@ export async function fetchActiveUsageLimits(): Promise<{
 export async function validateUploadWithServerPolicy(input: {
   fileSizeBytes: number;
   currentMonthlyUploads: number;
-}): Promise<{ allowed: boolean; error?: string }> {
+}): Promise<{ allowed: boolean; error?: string; uploadsUsed?: number }> {
   try {
     const { response } = await fetchWithDynamicFirebaseAuth('/api/documents/validate-upload', {
       method: 'POST',
@@ -219,14 +263,19 @@ export async function validateUploadWithServerPolicy(input: {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
     });
-    const data = (await response.json()) as { allowed?: boolean; error?: string };
+    const data = (await response.json()) as {
+      allowed?: boolean;
+      error?: string;
+      uploadsUsed?: number;
+    };
     if (!response.ok || data.allowed === false) {
       return {
         allowed: false,
         error: data.error ?? 'Upload rejected by usage policy.',
+        uploadsUsed: data.uploadsUsed,
       };
     }
-    return { allowed: true };
+    return { allowed: true, uploadsUsed: data.uploadsUsed };
   } catch (error) {
     if (error instanceof ExamApiError && error.code === 'TOKEN_RETRIEVAL_FAILED') {
       throw error;
@@ -238,33 +287,44 @@ export async function validateUploadWithServerPolicy(input: {
 
 export async function generateObjectiveExam(
   payload: ExamGenerationRequestPayload,
+  options?: { idempotencyKey?: string },
 ): Promise<ExamGenerationResponse> {
-  return postGenerationRequest<ExamGenerationResponse>('/api/exams/generate', payload);
+  return postGenerationRequest<ExamGenerationResponse>('/api/exams/generate', payload, {
+    idempotencyKey: options?.idempotencyKey ?? createClientIdempotencyKey(),
+  });
 }
 
 export async function generateTheoryExam(
   payload: TheoryGenerationRequestPayload,
+  options?: { idempotencyKey?: string },
 ): Promise<TheoryGenerationResponse> {
-  return postGenerationRequest<TheoryGenerationResponse>(
-    '/api/exams/generate-theory',
-    payload,
-  );
+  return postGenerationRequest<TheoryGenerationResponse>('/api/exams/generate-theory', payload, {
+    idempotencyKey: options?.idempotencyKey ?? createClientIdempotencyKey(),
+  });
 }
 
 export async function verifyQuestionSet(
   payload: VerificationRequestPayload,
+  options?: { idempotencyKey?: string },
 ): Promise<VerificationResponse> {
-  return postGenerationRequest<VerificationResponse>('/api/exams/verify', payload);
+  return postGenerationRequest<VerificationResponse>('/api/exams/verify', payload, {
+    idempotencyKey: options?.idempotencyKey ?? createClientIdempotencyKey(),
+  });
 }
 
 export async function generateSmartSummary(
   payload: SummaryGenerationRequestPayload,
   options?: {
     onProgress?: (event: SummaryPipelineProgressEvent) => void;
+    idempotencyKey?: string;
   },
 ): Promise<SummaryGenerationResponse> {
+  const idempotencyKey = options?.idempotencyKey ?? createClientIdempotencyKey();
+
   if (!options?.onProgress) {
-    return postGenerationRequest<SummaryGenerationResponse>('/api/summaries/generate', payload);
+    return postGenerationRequest<SummaryGenerationResponse>('/api/summaries/generate', payload, {
+      idempotencyKey,
+    });
   }
 
   const { response } = await fetchWithDynamicFirebaseAuth('/api/summaries/generate', {
@@ -273,6 +333,7 @@ export async function generateSmartSummary(
     headers: {
       'Content-Type': 'application/json',
       Accept: 'text/event-stream, application/json',
+      'Idempotency-Key': idempotencyKey,
     },
     body: JSON.stringify(payload),
   });
@@ -389,11 +450,15 @@ export async function generateSmartSummary(
 async function postGenerationRequest<TResponse>(
   url: string,
   payload: unknown,
+  options?: { idempotencyKey?: string },
 ): Promise<TResponse> {
   const { response } = await fetchWithDynamicFirebaseAuth(url, {
     method: 'POST',
     credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(options?.idempotencyKey ? { 'Idempotency-Key': options.idempotencyKey } : {}),
+    },
     body: JSON.stringify(payload),
   });
 

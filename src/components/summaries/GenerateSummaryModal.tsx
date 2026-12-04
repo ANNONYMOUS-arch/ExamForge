@@ -634,8 +634,8 @@ export const GenerateSummaryModal: React.FC<GenerateSummaryModalProps> = ({
                   </p>
                   <p className="mt-0.5 text-xs text-emerald-800 dark:text-emerald-300">
                     {isCloudSyncActive
-                      ? 'Saving automatically to your cloud summary library.'
-                      : 'Stored in this browser session (Session Only · cleared on page reload).'}
+                      ? 'Saving automatically to your active workspace library.'
+                      : 'Stored in your current browser session.'}
                   </p>
                 </div>
               </div>

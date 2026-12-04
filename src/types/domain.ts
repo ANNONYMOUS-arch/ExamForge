@@ -766,9 +766,23 @@ export interface SavedVerificationRecordSummary {
   updatedAt: string;
 }
 
+export interface GuestSessionBootstrapResponse {
+  workspaceName: string;
+  sessionId: string;
+  authMode: 'signed_anon_cookie' | 'guest_token';
+  expiresAt: string;
+  ttlHours: number;
+  cookieAuthenticated: boolean;
+  guestPersistenceMode: 'session_only' | 'firebase_ready';
+  fallbackToken: string | null;
+  fallbackExpiresAt: string | null;
+}
+
 export interface ServerUsageStatusResponse {
   monthKey: string;
-  authMode: 'firebase_bearer' | 'signed_anon_cookie' | 'ip_bound_anon';
+  authMode: 'firebase_bearer' | 'signed_anon_cookie' | 'guest_token';
+  sessionId?: string;
+  expiresAt?: string;
   isAuthenticated: boolean;
   persistenceMode: 'session_only' | 'firebase_ready';
   firebaseConfigured: boolean;
@@ -782,6 +796,9 @@ export interface ServerUsageStatusResponse {
     verificationsRemaining: number;
     summariesUsed: number;
     summariesRemaining: number;
+    uploadsUsed?: number;
+    uploadsRemaining?: number;
     spendUsd: number;
   };
 }
+

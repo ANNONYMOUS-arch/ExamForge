@@ -617,11 +617,15 @@ test('3, 4, 5, 6 & 7. Authenticated OBJ, Theory, Verification (including rollbac
     assert.equal(doc.summariesUsed, 2);
     assert.equal(ledger.getUserGenerationCount('firebase-uid-alice', fixedNow), 0);
 
-    // 7. Guest mode remains isolated on SessionUsageLedger and reports usageTrackingConnected: false
+    // 7. Guest mode tracks usage in isolated guestUsageRecords (separate from Alice's usageRecords and SessionUsageLedger)
     const guestUsageRes = await fetch(`${baseUrl}/api/usage`);
     const guestCookie = (guestUsageRes.headers.get('set-cookie') ?? '').split(';')[0];
-    const guestUsageJson = (await guestUsageRes.json()) as { usageTrackingConnected: boolean };
-    assert.equal(guestUsageJson.usageTrackingConnected, false);
+    const guestUsageJson = (await guestUsageRes.json()) as {
+      sessionId: string;
+      usageTrackingConnected: boolean;
+    };
+    assert.equal(guestUsageJson.usageTrackingConnected, true);
+    assert.match(guestUsageJson.sessionId, /^guest_/);
 
     const guestObjRes = await fetch(`${baseUrl}/api/exams/generate`, {
       method: 'POST',
@@ -633,7 +637,12 @@ test('3, 4, 5, 6 & 7. Authenticated OBJ, Theory, Verification (including rollbac
       usage: { sessionGenerationsUsed: number; usageTrackingConnected: boolean };
     };
     assert.equal(guestObjJson.usage.sessionGenerationsUsed, 1);
-    assert.equal(guestObjJson.usage.usageTrackingConnected, false);
+    assert.equal(guestObjJson.usage.usageTrackingConnected, true);
+    assert.equal(
+      fsMock.store.get(`guestUsageRecords/${guestUsageJson.sessionId}_2026-12`)?.generationsUsed,
+      1,
+    );
+    assert.equal(ledger.getUserGenerationCount(guestUsageJson.sessionId, fixedNow), 0);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

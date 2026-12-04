@@ -72,20 +72,20 @@ export const AuthLayout: React.FC<AuthLayoutProps> = ({
             <div className="mt-6 sm:mt-8 border-t border-slate-200 pt-5 sm:pt-6 dark:border-slate-800">
               <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
                 {isFirebaseConfigured
-                  ? 'Guest Access · No Sign-In Required'
-                  : 'Public Beta · Session-Only Guest Access'}
+                  ? 'Abdullahi · No Sign-In Required'
+                  : 'Abdullahi · Session-Only Demo Workspace'}
               </p>
               <p className="mt-1.5 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
                 {isFirebaseConfigured
-                  ? 'Want to explore ExamForge before signing in? Open the guest workspace directly to upload PDFs, generate questions, and export summaries.'
-                  : 'Firebase Authentication is not configured for this environment yet. You can jump straight into the guest workspace to upload PDFs, generate questions, and export summaries in temporary browser session storage.'}
+                  ? 'Want to explore ExamForge before signing in? Open the Abdullahi demo workspace directly to upload PDFs, generate questions, and export summaries.'
+                  : 'Firebase Authentication is not configured for this environment yet. You can jump straight into the Abdullahi demo workspace to upload PDFs, generate questions, and export summaries in temporary browser session storage.'}
               </p>
               <button
                 type="button"
                 onClick={handleContinueAsGuest}
                 className="mt-4 inline-flex min-h-11 sm:min-h-10 w-full sm:w-auto items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
               >
-                {isFirebaseConfigured ? 'Continue as Guest' : 'Open Beta Workspace'}
+                {isFirebaseConfigured ? 'Continue to Abdullahi' : 'Abdullahi'}
               </button>
             </div>
           </div>

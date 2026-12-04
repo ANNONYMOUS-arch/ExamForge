@@ -146,7 +146,7 @@ export const SummariesPage: React.FC<SummariesPageProps> = ({
               <p className="mt-0.5 text-xs text-amber-900/90 dark:text-amber-200/90">
                 {isAuthenticated && isCloudSyncActive
                   ? 'This summary ID was not found in your cloud library or has been deleted.'
-                  : 'Generated smart summaries currently use session-only persistence and are not permanently stored across separate browser tabs or cleared sessions.'}
+                  : 'This summary ID was not found in your active Abdullahi session or may have expired after 24 hours of inactivity.'}
               </p>
             </div>
           </div>
@@ -164,12 +164,12 @@ export const SummariesPage: React.FC<SummariesPageProps> = ({
         title={
           isAuthenticated && isCloudSyncActive
             ? 'Smart PDF Summaries · Cloud Sync Active'
-            : 'Smart PDF Summaries & Reading Workspace'
+            : 'Abdullahi · Private Smart PDF Summaries'
         }
         description={
           isAuthenticated && isCloudSyncActive
             ? `Generate concise, detailed, chapter-by-chapter, revision-note, or simplified study summaries from extracted PDFs. Summaries sync automatically to your Firestore account. Remaining monthly summary allowance: ${remainingSummaries} of ${maxMonthlySummaries} summaries.`
-            : `Generate concise, detailed, chapter-by-chapter, revision-note, or simplified study summaries from extracted PDFs. Remaining monthly summary allowance: ${remainingSummaries} of ${maxMonthlySummaries} summaries (${serverUsage?.persistenceMode === 'firebase_ready' ? 'Firebase ready' : 'Session Only'}).`
+            : `Generate concise, detailed, chapter-by-chapter, revision-note, or simplified study summaries from extracted PDFs. Summaries are saved privately to your active Abdullahi workspace session across page refreshes. Remaining monthly summary allowance: ${remainingSummaries} of ${maxMonthlySummaries} summaries.`
         }
       />
 
@@ -238,7 +238,7 @@ export const SummariesPage: React.FC<SummariesPageProps> = ({
             aria-hidden="true"
           />
           <p className="mt-3 text-sm font-medium text-slate-700 dark:text-slate-300">
-            Loading your saved smart summaries from cloud...
+            Loading your saved smart summaries...
           </p>
         </div>
       ) : filteredSummaries.length === 0 ? (
@@ -311,11 +311,13 @@ export const SummariesPage: React.FC<SummariesPageProps> = ({
                             : 'text-amber-700 dark:text-amber-400'
                       }`}
                     >
-                      {summary.persistenceStatus === 'firestore_saved'
-                        ? 'Saved in Cloud'
-                        : summary.isDemonstrationData
-                          ? 'Demo Summary'
-                          : 'Session Only'}
+                      {summary.isDemonstrationData
+                        ? 'Demo Summary'
+                        : summary.persistenceStatus === 'firestore_saved'
+                          ? isAuthenticated
+                            ? 'Saved in Cloud'
+                            : 'Saved in Session'
+                          : 'Session Workspace'}
                     </span>
                   </div>
 

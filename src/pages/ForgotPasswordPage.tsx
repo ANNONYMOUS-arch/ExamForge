@@ -65,7 +65,7 @@ export const ForgotPasswordPage: React.FC<ForgotPasswordPageProps> = ({
         >
           <p className="font-medium">Firebase Authentication Not Configured</p>
           <p className="mt-1 text-xs leading-relaxed">
-            Client Firebase credentials are not configured yet. Use &ldquo;Open Beta Workspace&rdquo; to continue in guest mode.
+            Client Firebase credentials are not configured yet. Use &ldquo;Abdullahi&rdquo; to continue in the demo workspace.
           </p>
         </div>
       )}

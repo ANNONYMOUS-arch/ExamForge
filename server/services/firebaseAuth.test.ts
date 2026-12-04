@@ -382,7 +382,7 @@ test('resolveServerUserIdentity handles Firebase UIDs, expired/empty Bearer reje
     mockRes as never,
   );
   assert.equal(guestIdentity.isAuthenticated, false);
-  assert.equal(guestIdentity.authMode, 'ip_bound_anon');
+  assert.equal(guestIdentity.authMode, 'signed_anon_cookie');
   const setCookie = String(mockHeaders['set-cookie']);
   const cookiePair = setCookie.split(';')[0];
 
@@ -523,11 +523,11 @@ test('Express routes enforce verified Firebase UID over body.userId, return accu
     assert.equal(healthJson.persistenceMode, 'session_only');
     assert.equal(healthJson.usageTrackingConnected, true);
 
-    // 2. Guest flow without Bearer token still works cleanly and stays on session ledger
+    // 2. Guest flow without Bearer token receives independent ef_guest_session cookie and isolated usage tracking
     const guestUsageRes = await fetch(`${baseUrl}/api/usage`);
     assert.equal(guestUsageRes.status, 200);
     const guestCookie = (guestUsageRes.headers.get('set-cookie') ?? '').split(';')[0];
-    assert.match(guestCookie, /^ef_anon_session=/);
+    assert.match(guestCookie, /^ef_guest_session=/);
     const guestUsageJson = (await guestUsageRes.json()) as {
       authMode: string;
       isAuthenticated: boolean;
@@ -536,10 +536,10 @@ test('Express routes enforce verified Firebase UID over body.userId, return accu
       usageTrackingConnected: boolean;
     };
     assert.equal(guestUsageJson.isAuthenticated, false);
-    assert.equal(guestUsageJson.authMode, 'ip_bound_anon');
+    assert.equal(guestUsageJson.authMode, 'signed_anon_cookie');
     assert.equal(guestUsageJson.firebaseConfigured, true);
     assert.equal(guestUsageJson.persistenceMode, 'session_only');
-    assert.equal(guestUsageJson.usageTrackingConnected, false);
+    assert.equal(guestUsageJson.usageTrackingConnected, true);
 
     // 3. Invalid and expired Bearer tokens return 401 even when valid guest cookie is present
     for (const badToken of ['invalid-token', 'token-expired']) {

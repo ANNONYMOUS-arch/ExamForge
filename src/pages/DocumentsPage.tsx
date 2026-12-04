@@ -69,12 +69,12 @@ export const DocumentsPage: React.FC<DocumentsPageProps> = ({
         title={
           isAuthenticated && isCloudSyncActive
             ? 'Course Materials & Cloud-Synced Text Extraction'
-            : 'Course Materials & PDF Text Extraction'
+            : 'Abdullahi · Private Course Materials & PDF Extraction'
         }
         description={
           isAuthenticated && isCloudSyncActive
             ? 'Upload a course PDF to extract multi-page text with PDF.js. Document metadata and extracted text chunks sync to your private Firestore account across devices; original binary PDF files remain browser-session-only.'
-            : 'Upload a course PDF to extract multi-page text with PDF.js, inspect extracted pages, and generate OBJ questions, Theory questions, or Smart Summaries. Uploaded documents stay in your current browser session only.'
+            : 'Upload a course PDF to extract multi-page text with PDF.js, inspect extracted pages, and generate OBJ questions, Theory questions, or Smart Summaries. Uploaded documents are saved privately to your active Abdullahi workspace session across page refreshes (demo preview entries remain labelled).'
         }
       />
 
@@ -143,7 +143,7 @@ export const DocumentsPage: React.FC<DocumentsPageProps> = ({
             aria-hidden="true"
           />
           <p className="mt-3 text-sm font-medium text-slate-700 dark:text-slate-300">
-            Loading your saved documents from cloud...
+            Loading your saved documents...
           </p>
         </div>
       ) : filteredDocuments.length === 0 ? (
@@ -212,11 +212,13 @@ export const DocumentsPage: React.FC<DocumentsPageProps> = ({
                         {(doc.extractedTextLength ?? doc.metadata?.extractedTextLength ?? 0) > 0 && (
                           <> · {formatCharacterCount(doc.extractedTextLength ?? doc.metadata?.extractedTextLength ?? 0)}</>
                         )}
-                        {doc.persistenceStatus === 'firestore_saved'
-                          ? ' · Saved in Cloud'
-                          : doc.isDemonstrationData
-                            ? ' · Demo Preview'
-                            : ' · Session Only'}
+                        {doc.isDemonstrationData
+                          ? ' · Demo Preview'
+                          : doc.persistenceStatus === 'firestore_saved'
+                            ? isAuthenticated
+                              ? ' · Saved in Cloud'
+                              : ' · Saved in Session'
+                            : ' · Session Workspace'}
                       </p>
                     </td>
                     <td className="px-4 py-3.5">
@@ -312,11 +314,13 @@ export const DocumentsPage: React.FC<DocumentsPageProps> = ({
                     <StatusText status={doc.status} isDemo={doc.isDemonstrationData} />
                     <span className="text-xs text-slate-500 dark:text-slate-400">
                       ·{' '}
-                      {doc.persistenceStatus === 'firestore_saved'
-                        ? 'Saved in Cloud'
-                        : doc.isDemonstrationData
-                          ? 'Demo Preview'
-                          : 'Session Only'}
+                      {doc.isDemonstrationData
+                        ? 'Demo Preview'
+                        : doc.persistenceStatus === 'firestore_saved'
+                          ? isAuthenticated
+                            ? 'Saved in Cloud'
+                            : 'Saved in Session'
+                          : 'Session Workspace'}
                     </span>
                   </div>
                   <div className="grid grid-cols-2 gap-2">

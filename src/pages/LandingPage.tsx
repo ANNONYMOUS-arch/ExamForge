@@ -1,5 +1,10 @@
 import React, { useState } from 'react';
-import { ArrowRight, BookOpen, Menu, X } from 'lucide-react';
+import { ArrowRight, BookOpen, Info, Menu, X } from 'lucide-react';
+import {
+  AUTH_PAUSED_NOTICE,
+  DEMO_WORKSPACE_NAME,
+  isAuthEnabled,
+} from '../config/authConfig';
 import type { AppRoute, FreeUsageLimits, ThemeMode } from '../types/domain';
 import { BrandMark } from '../components/ui/BrandMark';
 import { ContactDetailsList } from '../components/ui/ContactInfo';
@@ -10,6 +15,8 @@ interface LandingPageProps {
   onToggleTheme: () => void;
   onNavigate: (to: AppRoute) => void;
   limits: FreeUsageLimits;
+  authEnabled?: boolean;
+  authRedirectNotice?: boolean;
 }
 
 const HERO_IMAGE_SRC = '/src/assets/images/hero_lecture_desk_1795862081317.jpg';
@@ -79,6 +86,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   onToggleTheme,
   onNavigate,
   limits,
+  authEnabled = isAuthEnabled(),
+  authRedirectNotice = false,
 }) => {
   const [heroImgFailed, setHeroImgFailed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -127,23 +136,36 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             >
               Contact
             </a>
-            <button
-              type="button"
-              onClick={() => onNavigate('/login')}
-              className="transition-colors hover:text-slate-900 hover:underline underline-offset-4 dark:hover:text-white whitespace-nowrap shrink-0"
-            >
-              Sign In
-            </button>
+            {authEnabled && (
+              <button
+                type="button"
+                onClick={() => onNavigate('/login')}
+                className="transition-colors hover:text-slate-900 hover:underline underline-offset-4 dark:hover:text-white whitespace-nowrap shrink-0"
+              >
+                Sign In
+              </button>
+            )}
           </nav>
 
           <div className="hidden md:flex items-center shrink-0">
-            <button
-              type="button"
-              onClick={() => onNavigate('/register')}
-              className="min-h-10 rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:bg-blue-600 dark:hover:bg-blue-50 whitespace-nowrap shrink-0"
-            >
-              Get Started
-            </button>
+            {authEnabled ? (
+              <button
+                type="button"
+                onClick={() => onNavigate('/register')}
+                className="min-h-10 rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:bg-blue-600 dark:hover:bg-blue-50 whitespace-nowrap shrink-0"
+              >
+                Get Started
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onNavigate('/dashboard')}
+                aria-label={`Open ${DEMO_WORKSPACE_NAME} demo workspace`}
+                className="min-h-10 rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
+              >
+                {DEMO_WORKSPACE_NAME}
+              </button>
+            )}
           </div>
 
           <button
@@ -191,28 +213,44 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             >
               Contact
             </a>
-            <div className="grid grid-cols-2 gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  onNavigate('/login');
-                }}
-                className="min-h-11 rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-800 dark:border-slate-700 dark:text-slate-100"
-              >
-                Sign In
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  onNavigate('/register');
-                }}
-                className="min-h-11 rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white dark:bg-blue-600"
-              >
-                Get Started
-              </button>
-            </div>
+            {authEnabled ? (
+              <div className="grid grid-cols-2 gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onNavigate('/login');
+                  }}
+                  className="min-h-11 rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-800 dark:border-slate-700 dark:text-slate-100"
+                >
+                  Sign In
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onNavigate('/register');
+                  }}
+                  className="min-h-11 rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white dark:bg-blue-600"
+                >
+                  Get Started
+                </button>
+              </div>
+            ) : (
+              <div className="pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onNavigate('/dashboard');
+                  }}
+                  aria-label={`Open ${DEMO_WORKSPACE_NAME} demo workspace`}
+                  className="w-full min-h-11 rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white dark:bg-blue-600"
+                >
+                  {DEMO_WORKSPACE_NAME}
+                </button>
+              </div>
+            )}
           </div>
         )}
       </header>
@@ -233,32 +271,69 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               </p>
 
               <div className="mt-6 sm:mt-8 flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-3 sm:gap-3.5">
-                <button
-                  type="button"
-                  onClick={() => onNavigate('/register')}
-                  className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center gap-2 rounded-lg bg-blue-700 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
-                >
-                  <span>Create Free Account</span>
-                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('/dashboard')}
-                  className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center rounded-lg border border-slate-300 bg-white px-5 py-2.5 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
-                >
-                  Open Beta Workspace
-                </button>
+                {authEnabled ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('/register')}
+                      className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center gap-2 rounded-lg bg-blue-700 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
+                    >
+                      <span>Create Free Account</span>
+                      <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('/dashboard')}
+                      aria-label={`Open ${DEMO_WORKSPACE_NAME} demo workspace`}
+                      className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center rounded-lg border border-slate-300 bg-white px-5 py-2.5 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                    >
+                      {DEMO_WORKSPACE_NAME}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('/dashboard')}
+                    aria-label={`Open ${DEMO_WORKSPACE_NAME} demo workspace`}
+                    className="inline-flex min-h-11 w-full sm:w-auto items-center justify-center gap-2 rounded-lg bg-blue-700 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap shrink-0"
+                  >
+                    <span>{DEMO_WORKSPACE_NAME}</span>
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                )}
               </div>
-              <p className="mt-4 text-sm text-slate-600 dark:text-slate-400">
-                Already have a student account?{' '}
-                <button
-                  type="button"
-                  onClick={() => onNavigate('/login')}
-                  className="inline-flex min-h-10 items-center font-medium text-blue-700 hover:underline underline-offset-4 dark:text-blue-400"
+              {authEnabled ? (
+                <p className="mt-4 text-sm text-slate-600 dark:text-slate-400">
+                  Already have a student account?{' '}
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('/login')}
+                    className="inline-flex min-h-10 items-center font-medium text-blue-700 hover:underline underline-offset-4 dark:text-blue-400"
+                  >
+                    Student Login
+                  </button>
+                </p>
+              ) : (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className={`mt-5 flex items-start gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs leading-relaxed ${
+                    authRedirectNotice
+                      ? 'border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100'
+                      : 'border-slate-200 bg-white text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'
+                  }`}
                 >
-                  Student Login
-                </button>
-              </p>
+                  <Info
+                    className={`mt-0.5 h-4 w-4 shrink-0 ${
+                      authRedirectNotice
+                        ? 'text-amber-700 dark:text-amber-400'
+                        : 'text-blue-700 dark:text-blue-400'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>{AUTH_PAUSED_NOTICE}</span>
+                </div>
+              )}
             </div>
 
             <div className="lg:col-span-6">
@@ -411,17 +486,20 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   <button
                     type="button"
                     onClick={() => onNavigate('/dashboard')}
+                    aria-label={`Open ${DEMO_WORKSPACE_NAME} demo workspace`}
                     className="inline-flex min-h-11 sm:min-h-10 w-full sm:w-auto items-center justify-center rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap"
                   >
-                    Open Beta Workspace
+                    {DEMO_WORKSPACE_NAME}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('/register')}
-                    className="inline-flex min-h-11 sm:min-h-10 w-full sm:w-auto items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
-                  >
-                    Register Student Account
-                  </button>
+                  {authEnabled && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('/register')}
+                      className="inline-flex min-h-11 sm:min-h-10 w-full sm:w-auto items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                    >
+                      Register Student Account
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -533,33 +611,38 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-slate-600 dark:text-slate-300">
-              <button
-                type="button"
-                onClick={() => onNavigate('/login')}
-                className="inline-flex min-h-10 items-center hover:text-slate-900 hover:underline underline-offset-4 dark:hover:text-white"
-              >
-                Login
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('/register')}
-                className="inline-flex min-h-10 items-center hover:text-slate-900 hover:underline underline-offset-4 dark:hover:text-white"
-              >
-                Register
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('/forgot-password')}
-                className="inline-flex min-h-10 items-center hover:text-slate-900 hover:underline underline-offset-4 dark:hover:text-white"
-              >
-                Password Recovery
-              </button>
+              {authEnabled && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('/login')}
+                    className="inline-flex min-h-10 items-center hover:text-slate-900 hover:underline underline-offset-4 dark:hover:text-white"
+                  >
+                    Login
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('/register')}
+                    className="inline-flex min-h-10 items-center hover:text-slate-900 hover:underline underline-offset-4 dark:hover:text-white"
+                  >
+                    Register
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('/forgot-password')}
+                    className="inline-flex min-h-10 items-center hover:text-slate-900 hover:underline underline-offset-4 dark:hover:text-white"
+                  >
+                    Password Recovery
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => onNavigate('/dashboard')}
+                aria-label={`Open ${DEMO_WORKSPACE_NAME} demo workspace`}
                 className="inline-flex min-h-10 items-center hover:text-slate-900 hover:underline underline-offset-4 dark:hover:text-white"
               >
-                Beta Workspace
+                {DEMO_WORKSPACE_NAME}
               </button>
               <ThemeToggle theme={theme} onToggle={onToggleTheme} showLabel />
             </div>

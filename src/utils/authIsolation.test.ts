@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildIsolatedWorkspaceState,
+  countNonDemoDocuments,
+  countNonDemoQuestionSets,
   filterDocumentsForProfile,
   filterQuestionSetsForProfile,
   filterSummariesForProfile,
@@ -11,8 +13,10 @@ import {
 } from './authIsolation';
 import type { DocumentRecord, QuestionSet, SummaryRecord } from '../types/domain';
 
-test('getAccountScopeKey and buildIsolatedWorkspaceState strictly separate Guest mode and distinct Firebase UIDs', () => {
+test('getAccountScopeKey and buildIsolatedWorkspaceState strictly separate Guest sessions and distinct Firebase UIDs', () => {
   assert.equal(getAccountScopeKey('guest', null), 'guest');
+  assert.equal(getAccountScopeKey('guest', null, 'guest_alpha123'), 'guest:guest_alpha123');
+  assert.equal(getAccountScopeKey('guest', null, 'guest_beta456'), 'guest:guest_beta456');
   assert.equal(getAccountScopeKey('unauthenticated', null), 'guest');
   assert.equal(
     getAccountScopeKey('authenticated', {
@@ -24,11 +28,17 @@ test('getAccountScopeKey and buildIsolatedWorkspaceState strictly separate Guest
     'auth:uid-alice',
   );
 
-  const guestState = buildIsolatedWorkspaceState('guest', null);
-  assert.equal(guestState.profile.isDemoAccount, true);
-  assert.ok(guestState.documents.length > 0);
-  assert.ok(guestState.questionSets.length > 0);
-  assert.ok(guestState.summaries.length > 0);
+  const guestAlpha = buildIsolatedWorkspaceState('guest', null, 'guest_alpha123');
+  const guestBeta = buildIsolatedWorkspaceState('guest', null, 'guest_beta456');
+  assert.equal(guestAlpha.profile.isDemoAccount, true);
+  assert.equal(guestAlpha.profile.id, 'guest_alpha123');
+  assert.equal(guestBeta.profile.id, 'guest_beta456');
+  assert.notEqual(guestAlpha.accountScopeKey, guestBeta.accountScopeKey);
+  assert.ok(guestAlpha.documents.length > 0);
+  assert.ok(guestAlpha.questionSets.length > 0);
+  assert.ok(guestAlpha.summaries.length > 0);
+  assert.equal(countNonDemoDocuments(guestAlpha.documents), 0);
+  assert.equal(countNonDemoQuestionSets(guestAlpha.questionSets), 0);
 
   const aliceState = buildIsolatedWorkspaceState('authenticated', {
     uid: 'uid-alice',
@@ -54,13 +64,14 @@ test('getAccountScopeKey and buildIsolatedWorkspaceState strictly separate Guest
   assert.equal(bobState.documents.length, 0);
 });
 
-test('filter helpers prevent demo records and cross-user documents, sets, and summaries from leaking into authenticated profiles', () => {
+test('filter helpers prevent demo records and cross-user/cross-guest documents, sets, and summaries from leaking', () => {
   const aliceProfile = buildIsolatedWorkspaceState('authenticated', {
     uid: 'uid-alice',
     email: 'alice@uni.edu',
     displayName: 'Alice',
     emailVerified: true,
   }).profile;
+  const guestAlphaProfile = buildIsolatedWorkspaceState('guest', null, 'guest_alpha123').profile;
 
   const docs: DocumentRecord[] = [
     {
@@ -93,11 +104,59 @@ test('filter helpers prevent demo records and cross-user documents, sets, and su
       status: 'ready',
       isDemonstrationData: false,
     },
+    {
+      id: 'doc-guest-alpha',
+      ownerId: 'guest_alpha123',
+      name: 'Guest Alpha Doc',
+      fileName: 'alpha.pdf',
+      courseCode: 'CSC 201',
+      courseName: 'Algorithms',
+      department: 'CS',
+      pageCount: 3,
+      fileSizeBytes: 1200,
+      uploadDate: '2026-10-01',
+      status: 'ready',
+      isDemonstrationData: false,
+    },
+    {
+      id: 'doc-guest-beta',
+      ownerId: 'guest_beta456',
+      name: 'Guest Beta Doc',
+      fileName: 'beta.pdf',
+      courseCode: 'CSC 202',
+      courseName: 'Systems',
+      department: 'CS',
+      pageCount: 3,
+      fileSizeBytes: 1200,
+      uploadDate: '2026-10-01',
+      status: 'ready',
+      isDemonstrationData: false,
+    },
+    {
+      id: 'doc-demo-sample',
+      ownerId: 'guest_beta456',
+      name: 'Sample Preview Doc',
+      fileName: 'sample.pdf',
+      courseCode: 'CSC 100',
+      courseName: 'Intro',
+      department: 'CS',
+      pageCount: 5,
+      fileSizeBytes: 1000,
+      uploadDate: '2026-10-01',
+      status: 'preview_only',
+      isDemonstrationData: true,
+    },
   ];
   assert.deepEqual(
     filterDocumentsForProfile(docs, aliceProfile).map((d) => d.id),
     ['doc-alice'],
   );
+  const alphaFilteredDocs = filterDocumentsForProfile(docs, guestAlphaProfile);
+  assert.deepEqual(
+    alphaFilteredDocs.map((d) => d.id),
+    ['doc-guest-alpha', 'doc-demo-sample'],
+  );
+  assert.equal(countNonDemoDocuments(alphaFilteredDocs), 1);
 
   const sets: QuestionSet[] = [
     {
@@ -131,6 +190,21 @@ test('filter helpers prevent demo records and cross-user documents, sets, and su
       isDemonstrationData: false,
     },
     {
+      id: 'set-guest-alpha',
+      ownerId: 'guest_alpha123',
+      name: 'Alpha Set',
+      courseCode: 'CSC 201',
+      courseName: 'CS',
+      documentId: 'doc-guest-alpha',
+      sourceDocumentName: 'Guest Alpha Doc',
+      dateGenerated: '2026-10-01',
+      objCount: 0,
+      theoryCount: 0,
+      objectiveQuestions: [],
+      theoryQuestions: [],
+      isDemonstrationData: false,
+    },
+    {
       id: 'set-demo',
       ownerId: 'uid-alice',
       name: 'Demo Set',
@@ -150,6 +224,12 @@ test('filter helpers prevent demo records and cross-user documents, sets, and su
     filterQuestionSetsForProfile(sets, aliceProfile).map((s) => s.id),
     ['set-alice'],
   );
+  const alphaFilteredSets = filterQuestionSetsForProfile(sets, guestAlphaProfile);
+  assert.deepEqual(
+    alphaFilteredSets.map((s) => s.id),
+    ['set-guest-alpha', 'set-demo'],
+  );
+  assert.equal(countNonDemoQuestionSets(alphaFilteredSets), 1);
 
   const summaries: SummaryRecord[] = [
     {
@@ -258,6 +338,10 @@ test('filter helpers prevent demo records and cross-user documents, sets, and su
   assert.deepEqual(
     filterSummariesForProfile(summaries, aliceProfile).map((s) => s.id),
     ['sum-alice'],
+  );
+  assert.deepEqual(
+    filterSummariesForProfile(summaries, guestAlphaProfile).map((s) => s.id),
+    [],
   );
 });
 

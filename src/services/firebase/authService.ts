@@ -196,7 +196,7 @@ export function createFirebaseAuthService(
           connected: false,
           code: 'FIREBASE_NOT_CONNECTED',
           message:
-            'Firebase Authentication is not configured for this environment yet. Use "Open Beta Workspace" to continue in guest mode without creating an account.',
+            'Firebase Authentication is not configured for this environment yet. Use "Abdullahi" to continue in the demo workspace without creating an account.',
         };
       }
 
@@ -232,7 +232,7 @@ export function createFirebaseAuthService(
           connected: false,
           code: 'FIREBASE_NOT_CONNECTED',
           message:
-            'Firebase Authentication is not configured for this environment yet. Use "Open Beta Workspace" to continue in guest mode.',
+            'Firebase Authentication is not configured for this environment yet. Use "Abdullahi" to continue in the demo workspace.',
         };
       }
 

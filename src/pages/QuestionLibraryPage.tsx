@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { FreeUsageLimits, QuestionSet } from '../types/domain';
 import { DemoNoticeBanner } from '../components/ui/DemoNoticeBanner';
+import { countNonDemoQuestionSets } from '../utils/authIsolation';
 import { formatAcademicDate } from '../utils/formatters';
 
 interface QuestionLibraryPageProps {
@@ -106,12 +107,12 @@ export const QuestionLibraryPage: React.FC<QuestionLibraryPageProps> = ({
         title={
           isAuthenticated && isCloudSyncActive
             ? 'Question Library · Cloud Sync Active'
-            : 'Question Library · Session-Only Persistence'
+            : 'Abdullahi · Private Question Library'
         }
         description={
           isAuthenticated && isCloudSyncActive
             ? 'Generated OBJ sets, Theory sets, model answers, and verification results are saved automatically to your private Firestore account across sessions and devices.'
-            : 'Generated OBJ and theory sets stay available in your active browser session only (cleared on reload) until cloud sync is active, while sample demonstration sets remain labelled.'
+            : 'Generated OBJ sets, Theory sets, model answers, and verification results are saved privately to your active Abdullahi workspace session across page refreshes, while sample demonstration sets remain labelled and excluded from your saved-set limit.'
         }
       />
 
@@ -133,7 +134,7 @@ export const QuestionLibraryPage: React.FC<QuestionLibraryPageProps> = ({
 
         <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
           <p className="w-full sm:w-auto font-mono text-xs text-slate-600 tabular-nums dark:text-slate-400">
-            Sets: {questionSets.length} / {limits.maxSavedQuestionSets} limit
+            Saved Sets: {countNonDemoQuestionSets(questionSets)} / {limits.maxSavedQuestionSets} limit
           </p>
           <button
             type="button"
@@ -161,7 +162,7 @@ export const QuestionLibraryPage: React.FC<QuestionLibraryPageProps> = ({
             aria-hidden="true"
           />
           <p className="mt-3 text-sm font-medium text-slate-700 dark:text-slate-300">
-            Loading your saved question sets from cloud...
+            Loading your saved question sets...
           </p>
         </div>
       ) : filteredSets.length === 0 ? (
@@ -226,11 +227,13 @@ export const QuestionLibraryPage: React.FC<QuestionLibraryPageProps> = ({
                               : 'text-slate-700 dark:text-slate-300'
                           }`}
                         >
-                          {set.persistenceStatus === 'firestore_saved'
-                            ? 'Saved in Firestore'
-                            : set.isDemonstrationData || set.persistenceStatus === 'demonstration'
-                              ? 'Demo Set'
-                              : 'Session Only'}
+                          {set.isDemonstrationData || set.persistenceStatus === 'demonstration'
+                            ? 'Demo Set'
+                            : set.persistenceStatus === 'firestore_saved'
+                              ? isAuthenticated
+                                ? 'Saved in Firestore'
+                                : 'Saved in Session'
+                              : 'Session Workspace'}
                         </span>
                       </p>
                     </td>
@@ -287,11 +290,13 @@ export const QuestionLibraryPage: React.FC<QuestionLibraryPageProps> = ({
                   </p>
                   <p className="mt-0.5 text-xs text-slate-500 break-words dark:text-slate-400">
                     Source: {set.sourceDocumentName} ·{' '}
-                    {set.persistenceStatus === 'firestore_saved'
-                      ? 'Saved in Firestore'
-                      : set.isDemonstrationData || set.persistenceStatus === 'demonstration'
-                        ? 'Demo Set'
-                        : 'Session Only'}
+                    {set.isDemonstrationData || set.persistenceStatus === 'demonstration'
+                      ? 'Demo Set'
+                      : set.persistenceStatus === 'firestore_saved'
+                        ? isAuthenticated
+                          ? 'Saved in Firestore'
+                          : 'Saved in Session'
+                        : 'Session Workspace'}
                   </p>
                   <p className="mt-1 font-mono text-xs text-slate-600 tabular-nums dark:text-slate-300">
                     {set.objCount} OBJ · {set.theoryCount} Theory · {formatAcademicDate(set.dateGenerated)}

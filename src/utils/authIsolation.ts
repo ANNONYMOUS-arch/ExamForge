@@ -38,11 +38,13 @@ function deriveDisplayNameFromEmail(email: string | null): string {
 export function getAccountScopeKey(
   status: AuthSessionStatus,
   user: AuthUserSummary | null,
+  guestSessionId?: string | null,
 ): string {
   if (status === 'authenticated' && user?.uid) {
     return `auth:${user.uid}`;
   }
-  return 'guest';
+  const normalizedGuestId = typeof guestSessionId === 'string' ? guestSessionId.trim() : '';
+  return normalizedGuestId ? `guest:${normalizedGuestId}` : 'guest';
 }
 
 export function buildAuthenticatedUserProfile(user: AuthUserSummary): UserProfile {
@@ -59,13 +61,16 @@ export function buildAuthenticatedUserProfile(user: AuthUserSummary): UserProfil
 }
 
 /**
- * Creates a cleanly isolated workspace state when entering guest mode or switching Firebase accounts.
+ * Creates a cleanly isolated workspace state when entering guest mode, switching guest sessions,
+ * or switching Firebase accounts.
  * - Authenticated accounts receive an empty private workspace scoped strictly to `user.uid` (no demo or prior-user records).
- * - Guest mode receives the clearly labelled sample demonstration dataset under `DEMO_STUDENT_PROFILE`.
+ * - Guest sessions receive a unique session-scoped profile (when `guestSessionId` is provided) plus clearly labelled
+ *   read-only `isDemonstrationData` preview samples that never count toward guest quotas or get persisted.
  */
 export function buildIsolatedWorkspaceState(
   status: AuthSessionStatus,
   user: AuthUserSummary | null,
+  guestSessionId?: string | null,
 ): IsolatedWorkspaceState {
   if (status === 'authenticated' && user?.uid) {
     return {
@@ -78,29 +83,51 @@ export function buildIsolatedWorkspaceState(
     };
   }
 
+  const normalizedGuestId = typeof guestSessionId === 'string' ? guestSessionId.trim() : '';
+  const ownerId = normalizedGuestId || DEMO_STUDENT_PROFILE.id;
+
   return {
-    accountScopeKey: 'guest',
-    profile: { ...DEMO_STUDENT_PROFILE, isDemoAccount: true },
+    accountScopeKey: getAccountScopeKey(status, user, normalizedGuestId),
+    profile: {
+      ...DEMO_STUDENT_PROFILE,
+      id: ownerId,
+      isDemoAccount: true,
+    },
     documents: DEMO_DOCUMENTS.map((doc) => ({
       ...doc,
-      ownerId: DEMO_STUDENT_PROFILE.id,
+      ownerId,
       isDemonstrationData: true,
+      persistenceStatus: 'demonstration',
     })),
-    questionSets: DEMO_QUESTION_SETS.map((set) => ({ ...set })),
-    summaries: DEMO_SUMMARIES.map((summary) => ({ ...summary })),
+    questionSets: DEMO_QUESTION_SETS.map((set) => ({
+      ...set,
+      ownerId,
+      isDemonstrationData: true,
+      persistenceStatus: 'demonstration',
+    })),
+    summaries: DEMO_SUMMARIES.map((summary) => ({
+      ...summary,
+      ownerId,
+      isDemonstrationData: true,
+      persistenceStatus: 'demonstration',
+    })),
     recentActivity: DEMO_RECENT_ACTIVITY.map((entry) => ({ ...entry })),
   };
 }
 
 /**
- * Ensures guest records are never accidentally saved under a Firebase UID and authenticated
- * records only surface when matching the active user's scope.
+ * Ensures guest records are never accidentally saved under a Firebase UID, guest sessions cannot
+ * see another guest session's non-demonstration items, and authenticated records only surface
+ * when matching the active user's scope.
  */
 export function filterDocumentsForProfile(
   documents: DocumentRecord[],
   profile: UserProfile,
 ): DocumentRecord[] {
-  return documents.filter((doc) => doc.ownerId === profile.id);
+  if (profile.isDemoAccount) {
+    return documents.filter((doc) => doc.isDemonstrationData || doc.ownerId === profile.id);
+  }
+  return documents.filter((doc) => !doc.isDemonstrationData && doc.ownerId === profile.id);
 }
 
 export function filterQuestionSetsForProfile(
@@ -108,7 +135,9 @@ export function filterQuestionSetsForProfile(
   profile: UserProfile,
 ): QuestionSet[] {
   if (profile.isDemoAccount) {
-    return questionSets;
+    return questionSets.filter(
+      (set) => set.isDemonstrationData || set.ownerId === profile.id,
+    );
   }
   return questionSets.filter(
     (set) => !set.isDemonstrationData && (!set.ownerId || set.ownerId === profile.id),
@@ -120,11 +149,21 @@ export function filterSummariesForProfile(
   profile: UserProfile,
 ): SummaryRecord[] {
   if (profile.isDemoAccount) {
-    return summaries;
+    return summaries.filter(
+      (summary) => summary.isDemonstrationData || summary.ownerId === profile.id,
+    );
   }
   return summaries.filter(
     (summary) => !summary.isDemonstrationData && summary.ownerId === profile.id,
   );
+}
+
+export function countNonDemoDocuments(documents: DocumentRecord[]): number {
+  return documents.filter((doc) => !doc.isDemonstrationData).length;
+}
+
+export function countNonDemoQuestionSets(questionSets: QuestionSet[]): number {
+  return questionSets.filter((set) => !set.isDemonstrationData).length;
 }
 
 export function hasDocumentExtractableText(doc: DocumentRecord): boolean {
@@ -145,3 +184,4 @@ export function needsDocumentChunkHydration(doc: DocumentRecord): boolean {
     (!Array.isArray(doc.pages) || doc.pages.length === 0)
   );
 }
+

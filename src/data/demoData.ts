@@ -8,8 +8,8 @@ import type {
 
 export const DEMO_STUDENT_PROFILE: UserProfile = {
   id: 'demo-student-01',
-  fullName: 'Amina Bello',
-  universityEmail: 'amina.bello@university.edu',
+  fullName: 'Abdullahi',
+  universityEmail: 'abdullahi@university.edu',
   universityName: 'Westbridge State University',
   faculty: 'Faculty of Computing & Sciences',
   department: 'Computer Science',

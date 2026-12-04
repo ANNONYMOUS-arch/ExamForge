@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { AUTH_PAUSED_NOTICE, isAuthEnabled } from '../config/authConfig';
 import type { AuthActionResult, AuthSessionStatus, AuthUserSummary } from '../types/domain';
 import {
   firebaseAuthService,
@@ -20,6 +21,7 @@ export interface AuthServiceContract {
 export interface AuthContextValue {
   status: AuthSessionStatus;
   user: AuthUserSummary | null;
+  authEnabled: boolean;
   isFirebaseConfigured: boolean;
   isLoading: boolean;
   isAuthenticated: boolean;
@@ -37,6 +39,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 interface AuthProviderProps {
   children: React.ReactNode;
   authService?: AuthServiceContract;
+  authEnabled?: boolean;
 }
 
 export function deriveAuthSessionStatus(input: {
@@ -53,15 +56,22 @@ export function deriveAuthSessionStatus(input: {
 export const AuthProvider: React.FC<AuthProviderProps> = ({
   children,
   authService = firebaseAuthService,
+  authEnabled = isAuthEnabled(),
 }) => {
   const isFirebaseConfigured = authService.isConnected();
-  const [authReady, setAuthReady] = useState<boolean>(() => !isFirebaseConfigured);
+  const [authReady, setAuthReady] = useState<boolean>(() => !isFirebaseConfigured || !authEnabled);
   const [user, setUser] = useState<AuthUserSummary | null>(() =>
-    isFirebaseConfigured ? authService.getCurrentUser() : null,
+    authEnabled && isFirebaseConfigured ? authService.getCurrentUser() : null,
   );
   const [guestModeActive, setGuestModeActive] = useState<boolean>(false);
 
   useEffect(() => {
+    if (!authEnabled) {
+      setUser(null);
+      setAuthReady(true);
+      return () => undefined;
+    }
+
     let active = true;
     const unsubscribe = authService.subscribeToAuthState((nextUser) => {
       if (!active) return;
@@ -76,7 +86,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({
       active = false;
       unsubscribe();
     };
-  }, [authService]);
+  }, [authService, authEnabled]);
 
   const status: AuthSessionStatus = useMemo(
     () => deriveAuthSessionStatus({ authReady, user, guestModeActive }),
@@ -84,7 +94,14 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({
   );
 
   const registerWithEmail = useCallback(
-    async (payload: RegistrationPayload) => {
+    async (payload: RegistrationPayload): Promise<AuthActionResult> => {
+      if (!authEnabled) {
+        return {
+          connected: isFirebaseConfigured,
+          code: 'AUTH_ERROR',
+          message: AUTH_PAUSED_NOTICE,
+        };
+      }
       const result = await authService.registerWithEmail(payload);
       if (result.code === 'OK') {
         const current = authService.getCurrentUser();
@@ -95,11 +112,18 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({
       }
       return result;
     },
-    [authService],
+    [authEnabled, authService, isFirebaseConfigured],
   );
 
   const loginWithEmail = useCallback(
-    async (payload: LoginPayload) => {
+    async (payload: LoginPayload): Promise<AuthActionResult> => {
+      if (!authEnabled) {
+        return {
+          connected: isFirebaseConfigured,
+          code: 'AUTH_ERROR',
+          message: AUTH_PAUSED_NOTICE,
+        };
+      }
       const result = await authService.loginWithEmail(payload);
       if (result.code === 'OK') {
         const current = authService.getCurrentUser();
@@ -110,12 +134,21 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({
       }
       return result;
     },
-    [authService],
+    [authEnabled, authService, isFirebaseConfigured],
   );
 
   const sendPasswordReset = useCallback(
-    async (email: string) => authService.sendPasswordReset(email),
-    [authService],
+    async (email: string): Promise<AuthActionResult> => {
+      if (!authEnabled) {
+        return {
+          connected: isFirebaseConfigured,
+          code: 'AUTH_ERROR',
+          message: AUTH_PAUSED_NOTICE,
+        };
+      }
+      return authService.sendPasswordReset(email);
+    },
+    [authEnabled, authService, isFirebaseConfigured],
   );
 
   const logout = useCallback(async () => {
@@ -130,14 +163,20 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({
   }, []);
 
   const getIdToken = useCallback(
-    (forceRefresh = false) => authService.getCurrentIdToken(forceRefresh),
-    [authService],
+    (forceRefresh = false) => {
+      if (!authEnabled) {
+        return Promise.resolve(null);
+      }
+      return authService.getCurrentIdToken(forceRefresh);
+    },
+    [authEnabled, authService],
   );
 
   const value = useMemo<AuthContextValue>(
     () => ({
       status,
       user,
+      authEnabled,
       isFirebaseConfigured,
       isLoading: status === 'loading',
       isAuthenticated: status === 'authenticated',
@@ -152,6 +191,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({
     [
       status,
       user,
+      authEnabled,
       isFirebaseConfigured,
       registerWithEmail,
       loginWithEmail,

@@ -183,10 +183,32 @@ export function getActiveUsageLimits(
     },
   );
 
+  const maxMonthlyPdfUploads = parseBoundedEnvInteger(
+    env,
+    'EXAMFORGE_MAX_MONTHLY_PDF_UPLOADS',
+    {
+      defaultValue: 5,
+      min: 1,
+      max: 1_000,
+      requireExplicit: false,
+    },
+  );
+
+  const maxSavedQuestionSets = parseBoundedEnvInteger(
+    env,
+    'EXAMFORGE_MAX_SAVED_QUESTION_SETS',
+    {
+      defaultValue: 10,
+      min: 1,
+      max: 1_000,
+      requireExplicit: false,
+    },
+  );
+
   return {
     planId: 'student-free-tier',
     planName: 'Student Free Access',
-    maxMonthlyPdfUploads: 5,
+    maxMonthlyPdfUploads,
     maxMonthlyGenerations,
     maxMonthlyVerifications,
     maxMonthlySummaries,
@@ -195,7 +217,7 @@ export function getActiveUsageLimits(
     maxUploadFileSizeBytes,
     maxObjQuestionsPerGeneration: 20,
     maxTheoryQuestionsPerGeneration,
-    maxSavedQuestionSets: 10,
+    maxSavedQuestionSets,
     answersAndExplanationsIncluded: true,
     practiceModeIncluded: true,
     pdfExportIncluded: true,
@@ -230,3 +252,54 @@ export function getGlobalSpendingPolicy(
     perUserGenerationsPerDay: 15,
   };
 }
+
+export interface GuestSessionPolicy {
+  ttlHours: number;
+  ttlMs: number;
+  fallbackTokenTtlMs: number;
+  cleanupBatchSize: number;
+}
+
+export function getGuestSessionPolicy(
+  env: Record<string, string | undefined> = process.env,
+): GuestSessionPolicy {
+  const ttlHours = parseBoundedEnvNumber(env, 'EXAMFORGE_GUEST_SESSION_TTL_HOURS', {
+    defaultValue: 24,
+    min: 0.01,
+    max: 720,
+    requireExplicit: false,
+  });
+  const ttlMs = Math.max(1_000, Math.round(ttlHours * 60 * 60 * 1000));
+  return {
+    ttlHours,
+    ttlMs,
+    fallbackTokenTtlMs: Math.min(ttlMs, 6 * 60 * 60 * 1000),
+    cleanupBatchSize: 50,
+  };
+}
+
+export interface AdminAccessConfig {
+  adminUids: Set<string>;
+  adminToken: string | null;
+}
+
+export function getAdminAccessConfig(
+  env: Record<string, string | undefined> = process.env,
+): AdminAccessConfig {
+  const rawUids = env.EXAMFORGE_ADMIN_UIDS ?? '';
+  const adminUids = new Set(
+    rawUids
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean),
+  );
+  const rawToken = env.EXAMFORGE_ADMIN_TOKEN?.trim() ?? '';
+  const adminToken =
+    rawToken && !rawToken.startsWith('MY_') && rawToken.length >= 16 ? rawToken : null;
+
+  return {
+    adminUids,
+    adminToken,
+  };
+}
+

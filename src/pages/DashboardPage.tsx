@@ -1,5 +1,6 @@
 import React from 'react';
 import { ArrowRight, BookMarked, BookOpen, FileText, Upload } from 'lucide-react';
+import { DEMO_WORKSPACE_NAME } from '../config/authConfig';
 import type {
   ActivityEntry,
   AppRoute,
@@ -10,6 +11,10 @@ import type {
 } from '../types/domain';
 import { DemoNoticeBanner } from '../components/ui/DemoNoticeBanner';
 import { GettingStartedSection } from '../components/dashboard/GettingStartedSection';
+import {
+  countNonDemoDocuments,
+  countNonDemoQuestionSets,
+} from '../utils/authIsolation';
 import { formatAcademicDate } from '../utils/formatters';
 
 interface DashboardPageProps {
@@ -43,6 +48,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   onOpenGenerateSummaryModal,
   onOpenQuestionSet,
 }) => {
+  const uploadedDocumentsCount = countNonDemoDocuments(documents);
+  const savedQuestionSetsCount = countNonDemoQuestionSets(questionSets);
   const totalObjQuestions = questionSets.reduce((sum, s) => sum + s.objCount, 0);
   const totalTheoryQuestions = questionSets.reduce((sum, s) => sum + s.theoryCount, 0);
   const totalQuestionsGenerated = totalObjQuestions + totalTheoryQuestions;
@@ -54,12 +61,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         title={
           isAuthenticated && isCloudSyncActive
             ? 'Authenticated Study Workspace · Cloud Sync Active'
-            : 'Public Beta · Session-Only Study Workspace'
+            : `${DEMO_WORKSPACE_NAME} · Private Demo Workspace`
         }
         description={
           isAuthenticated && isCloudSyncActive
             ? 'Upload a text-based PDF to extract pages, generate OBJ or Theory questions, verify answers against extracted pages, or create Smart PDF Summaries. Your extracted text, question sets, verifications, and summaries are saved privately in Firestore across sessions and devices (raw binary PDFs remain browser-session-only).'
-            : 'Upload a text-based PDF to extract pages, generate OBJ or Theory questions, verify answers against extracted pages, or create Smart PDF Summaries. Uploaded PDFs and generated materials stay in your active session only until you sign in with an account.'
+            : `You're using the ${DEMO_WORKSPACE_NAME} Demo Workspace. Your documents and generated materials are private to your session. Uploads, extracted pages, question sets, verifications, and summaries persist across page refreshes for up to 24 hours of inactivity, while sample previews remain excluded from your workspace limits.`
         }
       />
 
@@ -70,7 +77,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             {profile.faculty} · {profile.department}
           </p>
           <h2 className="mt-1 font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
-            Welcome back, {profile.fullName}
+            {isAuthenticated ? `Welcome back, ${profile.fullName}` : `Welcome to ${DEMO_WORKSPACE_NAME}`}
           </h2>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
             Prepare grounded objective and theory examination sets from your uploaded lecture materials.
@@ -119,14 +126,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:block sm:p-5 dark:border-slate-800 dark:bg-slate-900">
             <div className="min-w-0">
               <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                Total Uploaded Documents
+                Uploaded Documents
               </p>
               <p className="mt-0.5 sm:mt-1 text-xs text-slate-500 sm:hidden dark:text-slate-400">
                 Allowance: {limits.maxMonthlyPdfUploads} PDFs / month
               </p>
             </div>
             <p className="shrink-0 font-mono text-2xl font-semibold text-slate-900 tabular-nums sm:mt-2 dark:text-slate-50">
-              {documents.length}
+              {uploadedDocumentsCount}
             </p>
             <p className="mt-1 hidden text-xs text-slate-500 sm:block dark:text-slate-400">
               Allowance: {limits.maxMonthlyPdfUploads} PDFs / month
@@ -153,17 +160,17 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:block sm:p-5 dark:border-slate-800 dark:bg-slate-900">
             <div className="min-w-0">
               <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                Question Sets in Workspace
+                Saved Question Sets
               </p>
               <p className="mt-0.5 text-xs text-slate-500 tabular-nums sm:hidden dark:text-slate-400">
-                Session library limit: {limits.maxSavedQuestionSets} sets
+                Limit: {limits.maxSavedQuestionSets} sets (samples excluded)
               </p>
             </div>
             <p className="shrink-0 font-mono text-2xl font-semibold text-slate-900 tabular-nums sm:mt-2 dark:text-slate-50">
-              {questionSets.length}
+              {savedQuestionSetsCount}
             </p>
             <p className="mt-1 hidden text-xs text-slate-500 tabular-nums sm:block dark:text-slate-400">
-              Session library limit: {limits.maxSavedQuestionSets} sets
+              Limit: {limits.maxSavedQuestionSets} sets (samples excluded)
             </p>
           </div>
 
@@ -310,7 +317,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         <section className="space-y-4 lg:col-span-7">
           <div className="flex items-center justify-between gap-2">
             <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-50">
-              {isAuthenticated && isCloudSyncActive ? 'Recent Activity' : 'Recent Activity (Session Log)'}
+              {isAuthenticated && isCloudSyncActive ? 'Recent Activity' : 'Recent Activity (Private Session)'}
             </h3>
             <button
               type="button"

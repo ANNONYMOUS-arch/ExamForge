@@ -36,6 +36,12 @@ async function parseJsonOrThrow<T>(response: Response): Promise<T> {
   return body as T;
 }
 
+export type PersistenceScope = 'user' | 'guest';
+
+function getPersistenceBasePath(scope: PersistenceScope = 'user'): string {
+  return scope === 'guest' ? '/api/guest/persistence' : '/api/persistence';
+}
+
 function buildQueryString(params: Record<string, string | number | undefined>): string {
   const qs = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
@@ -51,12 +57,14 @@ export async function listCloudDocuments(options: {
   limit?: number;
   cursor?: string | null;
   signal?: AbortSignal;
+  scope?: PersistenceScope;
 } = {}): Promise<PaginatedPersistenceResponse<DocumentRecord>> {
   const query = buildQueryString({
     limit: options.limit,
     cursor: options.cursor ?? undefined,
   });
-  const { response } = await fetchWithDynamicFirebaseAuth(`/api/persistence/documents${query}`, {
+  const basePath = getPersistenceBasePath(options.scope);
+  const { response } = await fetchWithDynamicFirebaseAuth(`${basePath}/documents${query}`, {
     method: 'GET',
     signal: options.signal,
   });
@@ -65,9 +73,10 @@ export async function listCloudDocuments(options: {
 
 export async function saveCloudDocument(
   document: DocumentRecord,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; scope?: PersistenceScope } = {},
 ): Promise<{ document: DocumentRecord; chunkCount: number }> {
-  const { response } = await fetchWithDynamicFirebaseAuth('/api/persistence/documents', {
+  const basePath = getPersistenceBasePath(options.scope);
+  const { response } = await fetchWithDynamicFirebaseAuth(`${basePath}/documents`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(document),
@@ -78,10 +87,11 @@ export async function saveCloudDocument(
 
 export async function getCloudDocumentChunks(
   documentId: string,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; scope?: PersistenceScope } = {},
 ): Promise<{ document: DocumentRecord; pages: ExtractedPdfPage[]; chunkCount: number }> {
+  const basePath = getPersistenceBasePath(options.scope);
   const { response } = await fetchWithDynamicFirebaseAuth(
-    `/api/persistence/documents/${encodeURIComponent(documentId)}/chunks`,
+    `${basePath}/documents/${encodeURIComponent(documentId)}/chunks`,
     {
       method: 'GET',
       signal: options.signal,
@@ -96,10 +106,11 @@ export async function getCloudDocumentChunks(
 
 export async function deleteCloudDocument(
   documentId: string,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; scope?: PersistenceScope } = {},
 ): Promise<{ deleted: boolean }> {
+  const basePath = getPersistenceBasePath(options.scope);
   const { response } = await fetchWithDynamicFirebaseAuth(
-    `/api/persistence/documents/${encodeURIComponent(documentId)}`,
+    `${basePath}/documents/${encodeURIComponent(documentId)}`,
     {
       method: 'DELETE',
       signal: options.signal,
@@ -112,13 +123,15 @@ export async function listCloudQuestionSets(options: {
   limit?: number;
   cursor?: string | null;
   signal?: AbortSignal;
+  scope?: PersistenceScope;
 } = {}): Promise<PaginatedPersistenceResponse<QuestionSet>> {
   const query = buildQueryString({
     limit: options.limit,
     cursor: options.cursor ?? undefined,
   });
+  const basePath = getPersistenceBasePath(options.scope);
   const { response } = await fetchWithDynamicFirebaseAuth(
-    `/api/persistence/question-sets${query}`,
+    `${basePath}/question-sets${query}`,
     {
       method: 'GET',
       signal: options.signal,
@@ -129,9 +142,10 @@ export async function listCloudQuestionSets(options: {
 
 export async function saveCloudQuestionSet(
   questionSet: QuestionSet,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; scope?: PersistenceScope } = {},
 ): Promise<{ questionSet: QuestionSet }> {
-  const { response } = await fetchWithDynamicFirebaseAuth('/api/persistence/question-sets', {
+  const basePath = getPersistenceBasePath(options.scope);
+  const { response } = await fetchWithDynamicFirebaseAuth(`${basePath}/question-sets`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(questionSet),
@@ -142,10 +156,11 @@ export async function saveCloudQuestionSet(
 
 export async function deleteCloudQuestionSet(
   questionSetId: string,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; scope?: PersistenceScope } = {},
 ): Promise<{ deleted: boolean }> {
+  const basePath = getPersistenceBasePath(options.scope);
   const { response } = await fetchWithDynamicFirebaseAuth(
-    `/api/persistence/question-sets/${encodeURIComponent(questionSetId)}`,
+    `${basePath}/question-sets/${encodeURIComponent(questionSetId)}`,
     {
       method: 'DELETE',
       signal: options.signal,
@@ -158,12 +173,14 @@ export async function listCloudSummaries(options: {
   limit?: number;
   cursor?: string | null;
   signal?: AbortSignal;
+  scope?: PersistenceScope;
 } = {}): Promise<PaginatedPersistenceResponse<SummaryRecord>> {
   const query = buildQueryString({
     limit: options.limit,
     cursor: options.cursor ?? undefined,
   });
-  const { response } = await fetchWithDynamicFirebaseAuth(`/api/persistence/summaries${query}`, {
+  const basePath = getPersistenceBasePath(options.scope);
+  const { response } = await fetchWithDynamicFirebaseAuth(`${basePath}/summaries${query}`, {
     method: 'GET',
     signal: options.signal,
   });
@@ -172,9 +189,10 @@ export async function listCloudSummaries(options: {
 
 export async function saveCloudSummary(
   summary: SummaryRecord,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; scope?: PersistenceScope } = {},
 ): Promise<{ summary: SummaryRecord }> {
-  const { response } = await fetchWithDynamicFirebaseAuth('/api/persistence/summaries', {
+  const basePath = getPersistenceBasePath(options.scope);
+  const { response } = await fetchWithDynamicFirebaseAuth(`${basePath}/summaries`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(summary),
@@ -185,10 +203,11 @@ export async function saveCloudSummary(
 
 export async function deleteCloudSummary(
   summaryId: string,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; scope?: PersistenceScope } = {},
 ): Promise<{ deleted: boolean }> {
+  const basePath = getPersistenceBasePath(options.scope);
   const { response } = await fetchWithDynamicFirebaseAuth(
-    `/api/persistence/summaries/${encodeURIComponent(summaryId)}`,
+    `${basePath}/summaries/${encodeURIComponent(summaryId)}`,
     {
       method: 'DELETE',
       signal: options.signal,
@@ -211,9 +230,10 @@ export async function saveCloudVerificationResult(
     metadata: VerificationResponse['metadata'];
     updatedQuestionSet?: QuestionSet;
   },
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; scope?: PersistenceScope } = {},
 ): Promise<{ record: SavedVerificationRecordSummary; questionSet?: QuestionSet }> {
-  const { response } = await fetchWithDynamicFirebaseAuth('/api/persistence/verifications', {
+  const basePath = getPersistenceBasePath(options.scope);
+  const { response } = await fetchWithDynamicFirebaseAuth(`${basePath}/verifications`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -230,14 +250,16 @@ export async function listCloudVerificationResults(options: {
   limit?: number;
   cursor?: string | null;
   signal?: AbortSignal;
+  scope?: PersistenceScope;
 } = {}): Promise<PaginatedPersistenceResponse<SavedVerificationRecordSummary>> {
   const query = buildQueryString({
     questionSetId: options.questionSetId,
     limit: options.limit,
     cursor: options.cursor ?? undefined,
   });
+  const basePath = getPersistenceBasePath(options.scope);
   const { response } = await fetchWithDynamicFirebaseAuth(
-    `/api/persistence/verifications${query}`,
+    `${basePath}/verifications${query}`,
     {
       method: 'GET',
       signal: options.signal,
@@ -245,3 +267,4 @@ export async function listCloudVerificationResults(options: {
   );
   return parseJsonOrThrow<PaginatedPersistenceResponse<SavedVerificationRecordSummary>>(response);
 }
+

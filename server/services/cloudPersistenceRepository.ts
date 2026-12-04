@@ -528,14 +528,19 @@ export interface SaveDocumentInput {
 
 export class FirestoreCloudPersistenceRepository {
   private readonly nowProvider: () => Date;
+  private readonly rootCollection: 'users' | 'guestWorkspaces';
   private lastVerifiedAt = 0;
   private lastVerifyOk = false;
 
   constructor(
     private readonly client: CloudPersistenceClientLike,
-    options: { nowProvider?: () => Date } = {},
+    options: {
+      nowProvider?: () => Date;
+      rootCollection?: 'users' | 'guestWorkspaces';
+    } = {},
   ) {
     this.nowProvider = options.nowProvider ?? (() => new Date());
+    this.rootCollection = options.rootCollection ?? 'users';
   }
 
   markUnusable(): void {
@@ -562,7 +567,7 @@ export class FirestoreCloudPersistenceRepository {
     }
 
     try {
-      await this.client.doc('users/examforge-healthcheck').get();
+      await this.client.doc(`${this.rootCollection}/examforge-healthcheck`).get();
       this.lastVerifyOk = true;
       this.lastVerifiedAt = now;
       return true;
@@ -573,11 +578,74 @@ export class FirestoreCloudPersistenceRepository {
   }
 
   private userDocPath(uid: string, collection: string, docId: string): string {
-    return `users/${uid}/${collection}/${docId}`;
+    return `${this.rootCollection}/${uid}/${collection}/${docId}`;
   }
 
   private userCollectionPath(uid: string, collection: string): string {
-    return `users/${uid}/${collection}`;
+    return `${this.rootCollection}/${uid}/${collection}`;
+  }
+
+  async countCollectionItems(
+    uid: string,
+    collection: 'documents' | 'questionSets' | 'summaries' | 'verificationResults',
+    maxCount = 200,
+  ): Promise<number> {
+    const verifiedUid = assertValidPersistenceId(uid, 'user ID');
+    try {
+      const rows = await this.client.listCollection(this.userCollectionPath(verifiedUid, collection), {
+        orderByField: '_sortKey',
+        orderDirection: 'desc',
+        limit: Math.max(1, Math.min(maxCount, 500)),
+      });
+      return rows.length;
+    } catch (error) {
+      this.wrapFirestoreError(error, `Failed to inspect ${collection} in cloud storage.`);
+    }
+  }
+
+  async purgeGuestWorkspace(sessionId: string): Promise<{ deletedCount: number }> {
+    if (this.rootCollection !== 'guestWorkspaces') {
+      throw new CloudPersistenceError(
+        'Workspace purge is strictly restricted to guest workspaces.',
+        403,
+        'VALIDATION_ERROR',
+        false,
+      );
+    }
+    const verifiedSessionId = assertValidPersistenceId(sessionId, 'guest session ID');
+
+    try {
+      const ops: CloudBatchWriteOperation[] = [];
+      const docRows = await this.client.listCollection(
+        this.userCollectionPath(verifiedSessionId, 'documents'),
+        { orderByField: '_sortKey', orderDirection: 'asc', limit: 200 },
+      );
+      for (const docRow of docRows) {
+        const docPath = this.userDocPath(verifiedSessionId, 'documents', docRow.id);
+        const chunkRows = await this.client.listSubcollection(`${docPath}/textChunks`, 'chunkIndex');
+        for (const chunk of chunkRows) {
+          ops.push({ type: 'delete', path: `${docPath}/textChunks/${chunk.id}` });
+        }
+        ops.push({ type: 'delete', path: docPath });
+      }
+
+      for (const collection of ['questionSets', 'summaries', 'verificationResults'] as const) {
+        const rows = await this.client.listCollection(
+          this.userCollectionPath(verifiedSessionId, collection),
+          { orderByField: '_sortKey', orderDirection: 'asc', limit: 200 },
+        );
+        for (const row of rows) {
+          ops.push({ type: 'delete', path: this.userDocPath(verifiedSessionId, collection, row.id) });
+        }
+      }
+
+      if (ops.length > 0) {
+        await this.client.batchWrite(ops);
+      }
+      return { deletedCount: ops.length };
+    } catch (error) {
+      this.wrapFirestoreError(error, 'Failed to purge expired guest workspace.');
+    }
   }
 
   private wrapFirestoreError(error: unknown, fallbackMessage: string): never {
@@ -850,6 +918,7 @@ export class FirestoreCloudPersistenceRepository {
   async saveQuestionSet(
     uid: string,
     questionSet: QuestionSet,
+    options: { maxSavedQuestionSets?: number } = {},
   ): Promise<PersistedQuestionSetRecord> {
     const verifiedUid = assertValidPersistenceId(uid, 'user ID');
     const setId = assertValidPersistenceId(questionSet?.id, 'question set ID');
@@ -881,6 +950,24 @@ export class FirestoreCloudPersistenceRepository {
           ? this.client.doc(this.userDocPath(verifiedUid, 'documents', questionSet.documentId)).get()
           : Promise.resolve(null),
       ]);
+      if (!existingSnap.exists && options.maxSavedQuestionSets && options.maxSavedQuestionSets > 0) {
+        const existingSets = await this.client.listCollection(
+          this.userCollectionPath(verifiedUid, 'questionSets'),
+          {
+            orderByField: '_sortKey',
+            orderDirection: 'desc',
+            limit: options.maxSavedQuestionSets,
+          },
+        );
+        if (existingSets.length >= options.maxSavedQuestionSets) {
+          throw new CloudPersistenceError(
+            `Saved question set limit reached (${options.maxSavedQuestionSets} saved sets). Delete an older set before saving another.`,
+            429,
+            'PERSISTENCE_LIMIT_EXCEEDED',
+            false,
+          );
+        }
+      }
       const existingData = existingSnap.exists ? existingSnap.data() : undefined;
       const createdAt =
         existingData && typeof existingData.createdAt === 'string'

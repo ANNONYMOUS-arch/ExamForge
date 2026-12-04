@@ -131,7 +131,7 @@ export function getUtcMonthKey(date: Date = new Date()): string {
   return `${year}-${month}`;
 }
 
-export type UsageQuotaKind = 'generation' | 'verification' | 'summary';
+export type UsageQuotaKind = 'generation' | 'verification' | 'summary' | 'upload';
 
 export interface QuotaReservation {
   reservationId: string;
@@ -150,6 +150,8 @@ export interface UserMonthlyUsageSnapshot {
   verificationsPending: number;
   summariesUsed: number;
   summariesPending: number;
+  uploadsUsed: number;
+  uploadsPending: number;
 }
 
 interface PendingReservationRecord {
@@ -171,6 +173,8 @@ export class SessionUsageLedger {
   private readonly pendingVerificationsByMonthUser = new Map<string, number>();
   private readonly summariesByMonthUser = new Map<string, number>();
   private readonly pendingSummariesByMonthUser = new Map<string, number>();
+  private readonly uploadsByMonthUser = new Map<string, number>();
+  private readonly pendingUploadsByMonthUser = new Map<string, number>();
   private readonly spendByMonth = new Map<string, number>();
   private readonly reservations = new Map<string, PendingReservationRecord>();
   private readonly consumptionRecords: ApiConsumptionRecord[] = [];
@@ -201,6 +205,11 @@ export class SessionUsageLedger {
     return this.summariesByMonthUser.get(compositeKey) ?? 0;
   }
 
+  getUserUploadCount(userId: string, now?: Date): number {
+    const { compositeKey } = this.getKey(userId, now);
+    return this.uploadsByMonthUser.get(compositeKey) ?? 0;
+  }
+
   getUserUsageSnapshot(userId: string, now?: Date): UserMonthlyUsageSnapshot {
     const { monthKey, compositeKey } = this.getKey(userId, now);
     return {
@@ -212,6 +221,8 @@ export class SessionUsageLedger {
       verificationsPending: this.pendingVerificationsByMonthUser.get(compositeKey) ?? 0,
       summariesUsed: this.summariesByMonthUser.get(compositeKey) ?? 0,
       summariesPending: this.pendingSummariesByMonthUser.get(compositeKey) ?? 0,
+      uploadsUsed: this.uploadsByMonthUser.get(compositeKey) ?? 0,
+      uploadsPending: this.pendingUploadsByMonthUser.get(compositeKey) ?? 0,
     };
   }
 
@@ -281,6 +292,28 @@ export class SessionUsageLedger {
     };
   }
 
+  checkUserMonthlyUploadQuota(
+    userId: string,
+    maxMonthlyUploads: number,
+    now?: Date,
+  ): QuotaCheckResult {
+    const { compositeKey } = this.getKey(userId, now);
+    const used =
+      (this.uploadsByMonthUser.get(compositeKey) ?? 0) +
+      (this.pendingUploadsByMonthUser.get(compositeKey) ?? 0);
+    if (used >= maxMonthlyUploads) {
+      return {
+        allowed: false,
+        remaining: 0,
+        reason: `Monthly PDF upload limit reached (${maxMonthlyUploads} PDFs/month).`,
+      };
+    }
+    return {
+      allowed: true,
+      remaining: maxMonthlyUploads - used,
+    };
+  }
+
   private getMapsForKind(kind: UsageQuotaKind): {
     committedMap: Map<string, number>;
     pendingMap: Map<string, number>;
@@ -307,6 +340,13 @@ export class SessionUsageLedger {
           pendingMap: this.pendingSummariesByMonthUser,
           limitMessage: (limit) =>
             `Monthly smart summary limit reached (${limit} summaries/month).`,
+        };
+      case 'upload':
+        return {
+          committedMap: this.uploadsByMonthUser,
+          pendingMap: this.pendingUploadsByMonthUser,
+          limitMessage: (limit) =>
+            `Monthly PDF upload limit reached (${limit} PDFs/month).`,
         };
     }
   }

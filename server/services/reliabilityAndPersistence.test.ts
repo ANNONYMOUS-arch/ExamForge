@@ -313,7 +313,7 @@ test('Express HTTP server enforces server-side identity (blocks body.userId spoo
     const usageRes = await fetch(`${baseUrl}/api/usage`);
     assert.equal(usageRes.status, 200);
     const setCookieHeader = usageRes.headers.get('set-cookie') ?? '';
-    assert.match(setCookieHeader, /ef_anon_session=/);
+    assert.match(setCookieHeader, /ef_guest_session=/);
     const cookiePair = setCookieHeader.split(';')[0];
     const usageJson = (await usageRes.json()) as {
       limits: { maxMonthlySummaries: number; maxMonthlyVerifications: number };
@@ -564,16 +564,29 @@ test('POST /api/summaries/generate streams SSE progress and result events when A
   }
 });
 
-test('GET /api/gemini/models returns 503 MISSING_API_KEY cleanly when GEMINI_API_KEY is absent', async () => {
+test('GET /api/gemini/models requires admin access and returns 503 MISSING_API_KEY cleanly when GEMINI_API_KEY is absent', async () => {
   const prevKey = process.env.GEMINI_API_KEY;
   process.env.GEMINI_API_KEY = '';
-  const app = await createExamForgeApp({ enableVite: false });
+  const app = await createExamForgeApp({
+    enableVite: false,
+    env: { EXAMFORGE_ADMIN_TOKEN: 'admin-probe-secret-token' },
+  });
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>((resolve) => server.once('listening', resolve));
   const port = (server.address() as AddressInfo).port;
 
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/api/gemini/models`);
+    const unauthRes = await fetch(`http://127.0.0.1:${port}/api/gemini/models`);
+    assert.equal(unauthRes.status, 401);
+
+    const wrongTokenRes = await fetch(`http://127.0.0.1:${port}/api/gemini/models`, {
+      headers: { 'X-Admin-Token': 'wrong-admin-secret-token' },
+    });
+    assert.equal(wrongTokenRes.status, 403);
+
+    const res = await fetch(`http://127.0.0.1:${port}/api/gemini/models`, {
+      headers: { 'X-Admin-Token': 'admin-probe-secret-token' },
+    });
     assert.equal(res.status, 503);
     const json = (await res.json()) as { code: string; error: string };
     assert.equal(json.code, 'MISSING_API_KEY');

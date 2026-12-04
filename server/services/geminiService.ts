@@ -709,6 +709,8 @@ function getMonthlyCountFromRecord(record: ServerMonthlyUsageRecord, kind: Usage
       return record.verificationsUsed;
     case 'summary':
       return record.summariesUsed;
+    case 'upload':
+      return record.uploadsUsed;
   }
 }
 
@@ -720,6 +722,8 @@ function formatQuotaLimitError(kind: UsageQuotaKind, maxMonthlyLimit: number): s
       return `Monthly answer verification allowance reached (${maxMonthlyLimit} verifications/month).`;
     case 'summary':
       return `Monthly smart summary limit reached (${maxMonthlyLimit} summaries/month).`;
+    case 'upload':
+      return `Monthly PDF upload limit reached (${maxMonthlyLimit} PDFs/month).`;
   }
 }
 
@@ -757,11 +761,17 @@ async function checkQuotaBeforeProceeding(params: {
             params.maxMonthlyLimit,
             params.now,
           )
-        : params.ledger.checkUserMonthlySummaryQuota(
-            params.userId,
-            params.maxMonthlyLimit,
-            params.now,
-          );
+        : params.kind === 'upload'
+          ? params.ledger.checkUserMonthlyUploadQuota(
+              params.userId,
+              params.maxMonthlyLimit,
+              params.now,
+            )
+          : params.ledger.checkUserMonthlySummaryQuota(
+              params.userId,
+              params.maxMonthlyLimit,
+              params.now,
+            );
 
   if (!check.allowed) {
     throw new GeminiServiceError('QUOTA_EXCEEDED', check.reason ?? 'Monthly quota reached.', 429);

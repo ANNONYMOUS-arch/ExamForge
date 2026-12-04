@@ -83,7 +83,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
         >
           <p className="font-medium">Firebase Authentication Not Configured</p>
           <p className="mt-1 text-xs leading-relaxed">
-            Client Firebase credentials are not configured yet. Use &ldquo;Open Beta Workspace&rdquo; to work in guest mode without creating an account.
+            Client Firebase credentials are not configured yet. Use &ldquo;Abdullahi&rdquo; to work in the demo workspace without creating an account.
           </p>
         </div>
       )}

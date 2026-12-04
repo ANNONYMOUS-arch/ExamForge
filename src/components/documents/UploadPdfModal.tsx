@@ -481,7 +481,7 @@ export const UploadPdfModal: React.FC<UploadPdfModalProps> = ({
             </span>
             {isCloudSyncActive && (
               <span className="mt-0.5 block text-[11px] text-emerald-700 dark:text-emerald-400">
-                Extracted text syncs to cloud; raw PDF binary stays session-only.
+                Extracted text saves to your active workspace; raw PDF binary stays browser-local.
               </span>
             )}
           </div>

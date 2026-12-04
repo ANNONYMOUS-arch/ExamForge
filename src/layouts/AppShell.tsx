@@ -12,6 +12,7 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
+import { DEMO_WORKSPACE_NAME, isAuthEnabled } from '../config/authConfig';
 import type { AppRoute, ThemeMode, UserProfile } from '../types/domain';
 import { BrandMark } from '../components/ui/BrandMark';
 import { ContactDetailsList } from '../components/ui/ContactInfo';
@@ -27,6 +28,7 @@ interface AppShellProps {
   onNavigate: (to: AppRoute) => void;
   profile: UserProfile;
   isAuthenticated?: boolean;
+  authEnabled?: boolean;
   authEmail?: string | null;
   onLogout?: () => Promise<void> | void;
   headerAction?: React.ReactNode;
@@ -39,13 +41,19 @@ interface NavItem {
   Icon: React.ComponentType<{ className?: string }>;
 }
 
-const WORKSPACE_NAV_ITEMS: NavItem[] = [
-  { route: '/dashboard', label: 'Dashboard', Icon: LayoutDashboard },
-  { route: '/documents', label: 'PDF Documents', Icon: FileText },
-  { route: '/library', label: 'Question Library', Icon: BookOpen },
-  { route: '/summaries', label: 'Smart Summaries', Icon: BookMarked },
-  { route: '/settings', label: 'Settings', Icon: Settings },
-];
+function getWorkspaceNavItems(isAuthenticated: boolean): NavItem[] {
+  return [
+    {
+      route: '/dashboard',
+      label: isAuthenticated ? 'Dashboard' : DEMO_WORKSPACE_NAME,
+      Icon: LayoutDashboard,
+    },
+    { route: '/documents', label: 'PDF Documents', Icon: FileText },
+    { route: '/library', label: 'Question Library', Icon: BookOpen },
+    { route: '/summaries', label: 'Smart Summaries', Icon: BookMarked },
+    { route: '/settings', label: 'Settings', Icon: Settings },
+  ];
+}
 
 export const AppShell: React.FC<AppShellProps> = ({
   currentRoute,
@@ -56,11 +64,13 @@ export const AppShell: React.FC<AppShellProps> = ({
   onNavigate,
   profile,
   isAuthenticated = false,
+  authEnabled = isAuthEnabled(),
   authEmail,
   onLogout,
   headerAction,
   children,
 }) => {
+  const workspaceNavItems = getWorkspaceNavItems(isAuthenticated);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const profileMenuRef = useRef<HTMLDivElement>(null);
@@ -116,7 +126,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   const displayedEmail = (isAuthenticated ? authEmail : null) || profile.universityEmail;
   const accountBadgeLabel = isAuthenticated
     ? 'Authenticated Account'
-    : 'Guest Mode · Session Only';
+    : `${DEMO_WORKSPACE_NAME} · Demo Workspace`;
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 lg:flex print:block print:bg-white">
@@ -133,7 +143,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         </div>
 
         <nav aria-label="Workspace navigation" className="flex-1 space-y-1 px-3 py-5">
-          {WORKSPACE_NAV_ITEMS.map(({ route, label, Icon }) => {
+          {workspaceNavItems.map(({ route, label, Icon }) => {
             const active = currentRoute === route;
             return (
               <button
@@ -203,7 +213,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             </div>
 
             <nav aria-label="Mobile workspace navigation" className="flex-1 overflow-y-auto space-y-1 px-3 py-4">
-              {WORKSPACE_NAV_ITEMS.map(({ route, label, Icon }) => {
+              {workspaceNavItems.map(({ route, label, Icon }) => {
                 const active = currentRoute === route;
                 return (
                   <button
@@ -248,7 +258,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                   <LogOut className="h-4 w-4 shrink-0" aria-hidden="true" />
                   <span>Sign Out</span>
                 </button>
-              ) : (
+              ) : authEnabled ? (
                 <button
                   type="button"
                   onClick={() => handleNavClick('/login')}
@@ -257,7 +267,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                   <LogOut className="h-4 w-4 shrink-0" aria-hidden="true" />
                   <span>Sign In / Register</span>
                 </button>
-              )}
+              ) : null}
             </div>
           </aside>
         </div>
@@ -353,7 +363,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                           <LogOut className="h-4 w-4" aria-hidden="true" />
                           <span>Sign Out</span>
                         </button>
-                      ) : (
+                      ) : authEnabled ? (
                         <button
                           type="button"
                           role="menuitem"
@@ -363,7 +373,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                           <LogOut className="h-4 w-4" aria-hidden="true" />
                           <span>Sign In / Register</span>
                         </button>
-                      )}
+                      ) : null}
                     </div>
                   </div>
                 )}

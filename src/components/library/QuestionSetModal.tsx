@@ -314,13 +314,13 @@ export const QuestionSetModal: React.FC<QuestionSetModalProps> = ({
     theoryQuestions[currentTheoryIndex] ?? theoryQuestions[0] ?? null;
 
   const persistenceLabel =
-    questionSet.persistenceStatus === 'firestore_saved'
-      ? 'Saved in Firestore'
-      : questionSet.isDemonstrationData || questionSet.persistenceStatus === 'demonstration'
-        ? 'Demonstration Set'
+    questionSet.isDemonstrationData || questionSet.persistenceStatus === 'demonstration'
+      ? 'Demonstration Set'
+      : questionSet.persistenceStatus === 'firestore_saved'
+        ? 'Saved to Workspace'
         : isCloudSyncActive
-          ? 'Syncing to Cloud'
-          : 'Session Only (Unsaved to Cloud)';
+          ? 'Syncing to Workspace'
+          : 'Session Workspace';
 
   const handlePracticeOptionSelect = (questionId: string, key: AnswerOptionKey) => {
     if (examSubmitted) return;

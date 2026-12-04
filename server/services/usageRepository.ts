@@ -12,6 +12,7 @@ export interface ServerMonthlyUsageRecord {
   generationsUsed: number;
   verificationsUsed: number;
   summariesUsed: number;
+  uploadsUsed: number;
   spendUsd: number;
   updatedAt: string;
 }
@@ -103,7 +104,7 @@ interface FirestoreIdempotencyRecord {
 
 function getKindField(
   kind: UsageQuotaKind,
-): 'generationsUsed' | 'verificationsUsed' | 'summariesUsed' {
+): 'generationsUsed' | 'verificationsUsed' | 'summariesUsed' | 'uploadsUsed' {
   switch (kind) {
     case 'generation':
       return 'generationsUsed';
@@ -111,6 +112,8 @@ function getKindField(
       return 'verificationsUsed';
     case 'summary':
       return 'summariesUsed';
+    case 'upload':
+      return 'uploadsUsed';
   }
 }
 
@@ -122,6 +125,8 @@ function formatQuotaExceededMessage(kind: UsageQuotaKind, limit: number): string
       return `Monthly answer verification allowance reached (${limit} verifications/month).`;
     case 'summary':
       return `Monthly smart summary limit reached (${limit} summaries/month).`;
+    case 'upload':
+      return `Monthly PDF upload limit reached (${limit} PDFs/month).`;
   }
 }
 
@@ -183,6 +188,7 @@ export class InMemoryUsageRepository implements UsageRepository {
       generationsUsed: snapshot.generationsUsed,
       verificationsUsed: snapshot.verificationsUsed,
       summariesUsed: snapshot.summariesUsed,
+      uploadsUsed: snapshot.uploadsUsed,
       spendUsd: this.ledger.getCurrentMonthSpendUsd(targetNow),
       updatedAt: targetNow.toISOString(),
     };
@@ -303,6 +309,7 @@ export class FirestoreUsageRepository implements UsageRepository {
       generationsUsed: 0,
       verificationsUsed: 0,
       summariesUsed: 0,
+      uploadsUsed: 0,
       spendUsd: 0,
       updatedAt: now.toISOString(),
     };
@@ -320,6 +327,7 @@ export class FirestoreUsageRepository implements UsageRepository {
       generationsUsed: normalizeNonNegativeInt(data.generationsUsed),
       verificationsUsed: normalizeNonNegativeInt(data.verificationsUsed),
       summariesUsed: normalizeNonNegativeInt(data.summariesUsed),
+      uploadsUsed: normalizeNonNegativeInt(data.uploadsUsed),
       spendUsd: normalizeNonNegativeCost(data.spendUsd),
       updatedAt:
         typeof data.updatedAt === 'string' && data.updatedAt.trim()

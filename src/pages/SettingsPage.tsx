@@ -1,5 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, HelpCircle, LogIn, LogOut, Moon, Shield, Sun, User } from 'lucide-react';
+import { CheckCircle2, HelpCircle, LogIn, LogOut, Moon, RotateCcw, Shield, Sun, User } from 'lucide-react';
+import {
+  AUTH_PAUSED_NOTICE,
+  DEMO_WORKSPACE_NAME,
+  isAuthEnabled,
+} from '../config/authConfig';
 import type {
   AppRoute,
   AuthSessionStatus,
@@ -25,7 +30,9 @@ interface SettingsPageProps {
   authStatus?: AuthSessionStatus;
   authEmail?: string | null;
   isFirebaseClientConfigured?: boolean;
+  authEnabled?: boolean;
   onLogout?: () => Promise<void> | void;
+  onResetGuestSession?: () => Promise<void> | void;
   onNavigate?: (to: AppRoute) => void;
 }
 
@@ -43,7 +50,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   authStatus = 'guest',
   authEmail,
   isFirebaseClientConfigured = false,
+  authEnabled = isAuthEnabled(),
   onLogout,
+  onResetGuestSession,
   onNavigate,
 }) => {
   const [activeSection, setActiveSection] = useState<SettingsSection>('profile');
@@ -61,6 +70,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   }>({});
   const [savedFeedback, setSavedFeedback] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
+  const [isResettingGuest, setIsResettingGuest] = useState(false);
 
   useEffect(() => {
     setFullName(profile.fullName);
@@ -82,6 +92,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       await onLogout();
     } finally {
       setIsSigningOut(false);
+    }
+  };
+
+  const handleResetGuest = async () => {
+    if (!onResetGuestSession || isResettingGuest) return;
+    setIsResettingGuest(true);
+    try {
+      await onResetGuestSession();
+    } finally {
+      setIsResettingGuest(false);
     }
   };
 
@@ -388,12 +408,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   >
                     {isAuthenticated
                       ? 'Authenticated Account'
-                      : 'Guest / Demo Mode (Session-Only)'}
+                      : `${DEMO_WORKSPACE_NAME} (Private Demo Session)`}
                   </dd>
                 </div>
                 <div className="flex flex-col gap-1 py-3 sm:flex-row sm:justify-between sm:gap-4">
                   <dt className="text-slate-500 dark:text-slate-400">
-                    {isAuthenticated ? 'Account Email' : 'Guest Preview Email'}
+                    {isAuthenticated ? 'Account Email' : 'Demo Workspace Email'}
                   </dt>
                   <dd className="font-medium text-slate-900 break-all sm:break-normal dark:text-slate-100">
                     {displayedEmail || 'Not set'}
@@ -410,13 +430,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   >
                     {isAuthenticated
                       ? 'Signed In (Firebase Auth)'
-                      : isFirebaseClientConfigured
-                        ? backendHealth?.firebaseAdminConfigured
-                          ? 'Configured (Using Guest Mode)'
-                          : 'Client Configured (Guest Mode Active)'
-                        : backendHealth?.firebaseAdminConfigured
-                          ? 'Server Configured (Client Pending)'
-                          : 'Not active yet (Public Beta)'}
+                      : !authEnabled
+                        ? 'Temporarily Paused (Demo Workspace Active)'
+                        : isFirebaseClientConfigured
+                          ? backendHealth?.firebaseAdminConfigured
+                            ? 'Configured (Using Demo Workspace)'
+                            : 'Client Configured (Demo Workspace Active)'
+                          : backendHealth?.firebaseAdminConfigured
+                            ? 'Server Configured (Client Pending)'
+                            : 'Not active yet (Demo Workspace)'}
                   </dd>
                 </div>
                 <div className="flex flex-col gap-1 py-3 sm:flex-row sm:justify-between sm:gap-4">
@@ -431,9 +453,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   <dt className="text-slate-500 dark:text-slate-400">Persistence &amp; Cloud Sync</dt>
                   <dd
                     className={`font-medium ${
-                      isAuthenticated &&
-                      (serverUsage?.persistenceMode === 'firebase_ready' ||
-                        backendHealth?.persistenceMode === 'firebase_ready')
+                      serverUsage?.persistenceMode === 'firebase_ready' ||
+                      backendHealth?.persistenceMode === 'firebase_ready'
                         ? 'text-emerald-700 dark:text-emerald-400'
                         : 'text-amber-700 dark:text-amber-400'
                     }`}
@@ -442,9 +463,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     (serverUsage?.persistenceMode === 'firebase_ready' ||
                       backendHealth?.persistenceMode === 'firebase_ready')
                       ? `Cloud Persistence Active (Firestore) · ${serverUsage?.monthKey ?? 'UTC month'}`
-                      : backendHealth?.usageTrackingConnected && isAuthenticated
-                        ? `Usage Tracked · Session Data · ${serverUsage?.monthKey ?? 'UTC month'}`
-                        : `Session-Only Persistence · ${serverUsage?.monthKey ?? 'UTC month'}`}
+                      : !isAuthenticated &&
+                          (serverUsage?.persistenceMode === 'firebase_ready' ||
+                            backendHealth?.persistenceMode === 'firebase_ready')
+                        ? `Private Guest Session (Isolated Persistence · 24h TTL) · ${serverUsage?.monthKey ?? 'UTC month'}`
+                        : `Private Guest Session (Active Server Session · 24h TTL) · ${serverUsage?.monthKey ?? 'UTC month'}`}
                   </dd>
                 </div>
               </dl>
@@ -456,30 +479,47 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       backendHealth?.persistenceMode === 'firebase_ready'
                       ? 'Extracted PDF text, question sets, verifications, and summaries sync privately to Firestore (raw binary PDFs remain browser-session-only). Signing out clears private in-memory state.'
                       : 'Signing out clears private session records from memory and returns to the sign-in screen.'
-                    : 'Guest mode stores sample and session items locally without requiring an account.'}
+                    : !authEnabled
+                      ? `${AUTH_PAUSED_NOTICE} Your documents, question sets, and summaries are isolated to this private guest session and expire after 24 hours of inactivity.`
+                      : `${DEMO_WORKSPACE_NAME} demo workspace stores your uploads and generated sets privately in your active guest session.`}
                 </p>
-                {isAuthenticated && onLogout ? (
-                  <button
-                    type="button"
-                    onClick={handleSignOut}
-                    disabled={isSigningOut}
-                    className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-red-300 bg-white px-4 py-2 text-sm font-medium text-red-700 transition-colors hover:bg-red-50 disabled:opacity-60 dark:border-red-900/60 dark:bg-slate-950 dark:text-red-400 dark:hover:bg-red-950/40 whitespace-nowrap"
-                  >
-                    <LogOut className="h-4 w-4" aria-hidden="true" />
-                    <span>{isSigningOut ? 'Signing Out...' : 'Sign Out'}</span>
-                  </button>
-                ) : (
-                  onNavigate && (
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {isAuthenticated && onLogout ? (
                     <button
                       type="button"
-                      onClick={() => onNavigate('/login')}
-                      className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                      onClick={handleSignOut}
+                      disabled={isSigningOut}
+                      className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-red-300 bg-white px-4 py-2 text-sm font-medium text-red-700 transition-colors hover:bg-red-50 disabled:opacity-60 dark:border-red-900/60 dark:bg-slate-950 dark:text-red-400 dark:hover:bg-red-950/40 whitespace-nowrap"
                     >
-                      <LogIn className="h-4 w-4" aria-hidden="true" />
-                      <span>Sign In / Create Account</span>
+                      <LogOut className="h-4 w-4" aria-hidden="true" />
+                      <span>{isSigningOut ? 'Signing Out...' : 'Sign Out'}</span>
                     </button>
-                  )
-                )}
+                  ) : (
+                    <>
+                      {!isAuthenticated && onResetGuestSession && (
+                        <button
+                          type="button"
+                          onClick={handleResetGuest}
+                          disabled={isResettingGuest}
+                          className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                        >
+                          <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                          <span>{isResettingGuest ? 'Resetting Session...' : 'Reset Demo Session'}</span>
+                        </button>
+                      )}
+                      {authEnabled && onNavigate && (
+                        <button
+                          type="button"
+                          onClick={() => onNavigate('/login')}
+                          className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                        >
+                          <LogIn className="h-4 w-4" aria-hidden="true" />
+                          <span>Sign In / Create Account</span>
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -494,7 +534,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <div className="flex flex-col gap-0.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                   <dt className="text-slate-600 dark:text-slate-300">Monthly PDF uploads</dt>
                   <dd className="font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
-                    {limits.maxMonthlyPdfUploads} / month
+                    {serverUsage && typeof serverUsage.usage.uploadsUsed === 'number'
+                      ? `${serverUsage.usage.uploadsUsed} / ${limits.maxMonthlyPdfUploads} used · ${serverUsage.usage.uploadsRemaining ?? Math.max(0, limits.maxMonthlyPdfUploads - serverUsage.usage.uploadsUsed)} left`
+                      : `${limits.maxMonthlyPdfUploads} / month`}
                   </dd>
                 </div>
                 <div className="flex flex-col gap-0.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
@@ -568,13 +610,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               Help & Support
             </h2>
             <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-              Guidance for university students using the ExamForge Public Beta.
+              Guidance for university students using the {DEMO_WORKSPACE_NAME} demo workspace on ExamForge.
             </p>
 
             <div className="mt-6 space-y-5 border-t border-slate-200 pt-5 dark:border-slate-800">
               <div>
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  What is active in Public Beta?
+                  What is active in the {DEMO_WORKSPACE_NAME} demo workspace?
                 </h3>
                 <p className="mt-1 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
                   Students can upload text-based course PDFs, extract page-by-page text, generate grounded Objective (A–D) and Theory &amp; Essay questions, verify answers against extracted pages, and build downloadable Smart PDF Summaries across five study formats.
@@ -589,7 +631,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   (serverUsage?.persistenceMode === 'firebase_ready' ||
                     backendHealth?.persistenceMode === 'firebase_ready')
                     ? 'Your signed-in account stores document metadata, chunked extracted PDF text, OBJ & Theory question sets, verification results, and Smart PDF Summaries privately in Firestore across sessions and devices. Original binary PDF files stay browser-session-only.'
-                    : 'In Guest mode (or when cloud persistence is not configured), uploaded PDFs, question sets, and summaries remain in your active browser session only.'}
+                    : `In the ${DEMO_WORKSPACE_NAME} demo workspace, each visitor receives a cryptographically unique, private guest session backed by server-enforced isolation and a 24-hour inactivity expiration. Your extracted text, question sets, verifications, and summaries persist across page refreshes without interfering with other visitors, while demo preview items stay read-only and excluded from your limits.`}
                 </p>
               </div>
               <div>

@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Upload } from 'lucide-react';
 import {
+  DEMO_WORKSPACE_NAME,
+  isAuthRoute,
+} from './config/authConfig';
+import {
   DEFAULT_FREE_USAGE_LIMITS,
   DEFAULT_GLOBAL_SPENDING_POLICY,
 } from './config/usagePolicy';
@@ -14,6 +18,7 @@ import { useRouter } from './hooks/useRouter';
 import { useTheme } from './hooks/useTheme';
 import {
   buildIsolatedWorkspaceState,
+  countNonDemoDocuments,
   filterDocumentsForProfile,
   filterQuestionSetsForProfile,
   filterSummariesForProfile,
@@ -36,6 +41,11 @@ import {
   fetchServerUsage,
 } from './services/api/examApi';
 import {
+  bootstrapGuestSession,
+  clearGuestSessionFallback,
+  subscribeGuestSessionExpired,
+} from './services/api/guestSessionClient';
+import {
   deleteCloudDocument,
   deleteCloudQuestionSet,
   deleteCloudSummary,
@@ -47,6 +57,7 @@ import {
   saveCloudQuestionSet,
   saveCloudSummary,
   saveCloudVerificationResult,
+  type PersistenceScope,
 } from './services/api/persistenceApi';
 import { DocumentPreviewModal } from './components/documents/DocumentPreviewModal';
 import { UploadPdfModal } from './components/documents/UploadPdfModal';
@@ -61,6 +72,7 @@ import type {
   ExamGenerationResponse,
   FreeUsageLimits,
   GlobalSpendingPolicy,
+  GuestSessionBootstrapResponse,
   QuestionSet,
   ServerUsageStatusResponse,
   SummaryGenerationResponse,
@@ -72,13 +84,18 @@ import type {
 
 const CLOUD_PAGE_SIZE = 25;
 
-function mergeCloudItemsWithLocal<T extends { id: string }>(
+function mergeCloudItemsWithLocal<T extends { id: string; isDemonstrationData?: boolean }>(
   cloudItems: T[],
   existingItems: T[],
 ): T[] {
   const cloudIds = new Set(cloudItems.map((item) => item.id));
-  const localOnly = existingItems.filter((item) => !cloudIds.has(item.id));
-  return [...localOnly, ...cloudItems];
+  const nonDemoLocal = existingItems.filter(
+    (item) => !item.isDemonstrationData && !cloudIds.has(item.id),
+  );
+  const demoLocal = existingItems.filter(
+    (item) => Boolean(item.isDemonstrationData) && !cloudIds.has(item.id),
+  );
+  return [...nonDemoLocal, ...cloudItems, ...demoLocal];
 }
 
 function appendUniqueCloudPage<T extends { id: string }>(
@@ -131,19 +148,35 @@ function buildInitialCloudActivity(
 }
 
 export default function App() {
-  const { route, summaryId: activeSummaryId, navigate, navigateToSummary } = useRouter();
   const { theme, setTheme, toggleTheme } = useTheme();
   const auth = useAuth();
   const {
     status: authStatus,
     user: authUser,
+    authEnabled,
     isAuthenticated,
     isFirebaseConfigured,
     enterGuestMode,
     logout: authLogout,
   } = auth;
+  const {
+    route,
+    summaryId: activeSummaryId,
+    redirectedFromAuth,
+    navigate,
+    navigateToSummary,
+  } = useRouter(authEnabled);
 
-  const accountScopeKey = getAccountScopeKey(authStatus, authUser);
+  const [guestSessionInfo, setGuestSessionInfo] = useState<GuestSessionBootstrapResponse | null>(
+    null,
+  );
+  const [guestSessionNotice, setGuestSessionNotice] = useState<string | null>(null);
+
+  const accountScopeKey = getAccountScopeKey(
+    authStatus,
+    authUser,
+    isAuthenticated ? null : guestSessionInfo?.sessionId ?? null,
+  );
   const prevScopeKeyRef = useRef<string>(accountScopeKey);
   const scopeVersionRef = useRef<number>(0);
   const cloudAbortRef = useRef<AbortController | null>(null);
@@ -197,10 +230,14 @@ export default function App() {
   const [selectedDocument, setSelectedDocument] = useState<DocumentRecord | null>(null);
   const [selectedQuestionSet, setSelectedQuestionSet] = useState<QuestionSet | null>(null);
 
-  const isCloudPersistenceActive =
+  const persistenceScope: PersistenceScope = isAuthenticated ? 'user' : 'guest';
+  const isUserPersistenceActive =
     isAuthenticated &&
     (serverUsage?.persistenceMode === 'firebase_ready' ||
       backendHealth?.persistenceMode === 'firebase_ready');
+  const isGuestPersistenceActive =
+    !isAuthenticated && Boolean(guestSessionInfo?.sessionId);
+  const isCloudPersistenceActive = isUserPersistenceActive || isGuestPersistenceActive;
 
   const isWorkspaceRoute =
     route === '/dashboard' ||
@@ -216,7 +253,53 @@ export default function App() {
     }
   }, [isWorkspaceRoute, authStatus, enterGuestMode]);
 
-  // Clear private in-memory state and abort in-flight cloud requests on sign-out or account switch
+  // Bootstrap or restore isolated Abdullahi guest session for unauthenticated visitors
+  useEffect(() => {
+    if (authStatus === 'loading') return;
+    if (isAuthenticated) {
+      clearGuestSessionFallback();
+      setGuestSessionInfo(null);
+      setGuestSessionNotice(null);
+      return;
+    }
+
+    let active = true;
+    void bootstrapGuestSession().then((bootstrapped) => {
+      if (!active || !bootstrapped) return;
+      setGuestSessionInfo(bootstrapped);
+    });
+    return () => {
+      active = false;
+    };
+  }, [authStatus, isAuthenticated]);
+
+  // Listen for guest session expiration/revocation events and isolate workspace cleanly
+  useEffect(() => {
+    return subscribeGuestSessionExpired((code, message) => {
+      setGuestSessionInfo(null);
+      setGuestSessionNotice(
+        code === 'GUEST_SESSION_REVOKED'
+          ? 'Your previous demo workspace session was closed. Start a fresh private session to continue.'
+          : message || 'Your previous demo workspace session expired after 24 hours of inactivity.',
+      );
+      void bootstrapGuestSession({ forceReset: true }).then((freshSession) => {
+        if (freshSession) {
+          setGuestSessionInfo(freshSession);
+        }
+      });
+    });
+  }, []);
+
+  const handleResetGuestSession = useCallback(async () => {
+    const fresh = await bootstrapGuestSession({ forceReset: true });
+    if (fresh) {
+      setGuestSessionNotice('Started a fresh private Abdullahi workspace session.');
+      setGuestSessionInfo(fresh);
+      setCloudReloadToken((n) => n + 1);
+    }
+  }, []);
+
+  // Clear private in-memory state and abort in-flight cloud requests on sign-out, guest reset, or account switch
   useEffect(() => {
     if (prevScopeKeyRef.current === accountScopeKey) {
       if (authStatus === 'authenticated' && authUser) {
@@ -231,6 +314,7 @@ export default function App() {
       return;
     }
 
+    const previousScope = prevScopeKeyRef.current;
     prevScopeKeyRef.current = accountScopeKey;
     scopeVersionRef.current += 1;
     cloudAbortRef.current?.abort();
@@ -250,25 +334,44 @@ export default function App() {
     setSummariesHasMore(false);
     setLoadingMoreSummaries(false);
 
-    const isolated = buildIsolatedWorkspaceState(authStatus, authUser);
-    setProfile(isolated.profile);
+    const activeGuestId = isAuthenticated ? null : guestSessionInfo?.sessionId ?? null;
+    const isInitialGuestHydration =
+      !isAuthenticated && previousScope === 'guest' && Boolean(activeGuestId);
+
+    const isolated = buildIsolatedWorkspaceState(authStatus, authUser, activeGuestId);
+    setProfile((prev) =>
+      isInitialGuestHydration && prev.isDemoAccount
+        ? { ...prev, id: isolated.profile.id }
+        : isolated.profile,
+    );
     setDocuments(isolated.documents);
     setQuestionSets(isolated.questionSets);
     setSummaries(isolated.summaries);
     setRecentActivity(isolated.recentActivity);
-    setSelectedDocument(null);
-    setSelectedQuestionSet(null);
-    setUploadModalOpen(false);
-    setGenerateModalOpen(false);
-    setGenerateTheoryModalOpen(false);
-    setGenerateSummaryModalOpen(false);
-    if (activeSummaryId) {
-      navigateToSummary(null);
+    if (!isInitialGuestHydration) {
+      setSelectedDocument(null);
+      setSelectedQuestionSet(null);
+      setUploadModalOpen(false);
+      setGenerateModalOpen(false);
+      setGenerateTheoryModalOpen(false);
+      setGenerateSummaryModalOpen(false);
+      if (activeSummaryId) {
+        navigateToSummary(null);
+      }
     }
-  }, [accountScopeKey, authStatus, authUser, activeSummaryId, navigateToSummary]);
+  }, [
+    accountScopeKey,
+    authStatus,
+    authUser,
+    isAuthenticated,
+    guestSessionInfo?.sessionId,
+    activeSummaryId,
+    navigateToSummary,
+  ]);
 
   const refreshServerUsage = useCallback(() => {
     if (authStatus === 'loading') return;
+    if (!isAuthenticated && !guestSessionInfo?.sessionId) return;
     const capturedVersion = scopeVersionRef.current;
     void fetchServerUsage()
       .then((usageStatus) => {
@@ -282,7 +385,7 @@ export default function App() {
       .catch(() => {
         // Token retrieval errors never downgrade authenticated sessions to guest
       });
-  }, [authStatus]);
+  }, [authStatus, isAuthenticated, guestSessionInfo?.sessionId]);
 
   useEffect(() => {
     let active = true;
@@ -298,6 +401,18 @@ export default function App() {
     if (authStatus === 'loading') return;
     let active = true;
     const capturedVersion = scopeVersionRef.current;
+    if (!isAuthenticated && !guestSessionInfo?.sessionId) {
+      void fetchActiveUsageLimits().then((data) => {
+        if (active && scopeVersionRef.current === capturedVersion) {
+          setLimits(data.limits);
+          setSpendingPolicy(data.spendingPolicy);
+        }
+      });
+      return () => {
+        active = false;
+      };
+    }
+
     void fetchServerUsage()
       .then((usageStatus) => {
         if (!active || scopeVersionRef.current !== capturedVersion) return;
@@ -320,9 +435,9 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [authStatus, accountScopeKey]);
+  }, [authStatus, isAuthenticated, guestSessionInfo?.sessionId, accountScopeKey]);
 
-  // Load paginated cloud records when signed in with Firebase persistence active
+  // Load paginated persisted records for both signed-in users and isolated guest sessions
   useEffect(() => {
     if (!isCloudPersistenceActive) return;
 
@@ -337,9 +452,9 @@ export default function App() {
     setCloudSyncError(null);
 
     void Promise.all([
-      listCloudDocuments({ limit: CLOUD_PAGE_SIZE, signal: controller.signal }),
-      listCloudQuestionSets({ limit: CLOUD_PAGE_SIZE, signal: controller.signal }),
-      listCloudSummaries({ limit: CLOUD_PAGE_SIZE, signal: controller.signal }),
+      listCloudDocuments({ limit: CLOUD_PAGE_SIZE, signal: controller.signal, scope: persistenceScope }),
+      listCloudQuestionSets({ limit: CLOUD_PAGE_SIZE, signal: controller.signal, scope: persistenceScope }),
+      listCloudSummaries({ limit: CLOUD_PAGE_SIZE, signal: controller.signal, scope: persistenceScope }),
     ])
       .then(([docsPage, setsPage, summariesPage]) => {
         if (
@@ -362,11 +477,17 @@ export default function App() {
         setSummariesHasMore(summariesPage.hasMore);
         setSummariesNextCursor(summariesPage.nextCursor);
 
-        setRecentActivity((prev) =>
-          prev.length > 0
-            ? prev
-            : buildInitialCloudActivity(docsPage.items, setsPage.items, summariesPage.items),
+        const cloudActivity = buildInitialCloudActivity(
+          docsPage.items,
+          setsPage.items,
+          summariesPage.items,
         );
+        if (cloudActivity.length > 0) {
+          setRecentActivity((prev) => {
+            const seen = new Set(cloudActivity.map((e) => e.id));
+            return [...cloudActivity, ...prev.filter((e) => !seen.has(e.id))].slice(0, 8);
+          });
+        }
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted || scopeVersionRef.current !== capturedVersion) {
@@ -375,7 +496,7 @@ export default function App() {
         const message =
           error instanceof Error
             ? error.message
-            : 'Unable to load your saved cloud records right now.';
+            : 'Unable to load your saved workspace records right now.';
         setCloudSyncError(message);
       })
       .finally(() => {
@@ -387,7 +508,7 @@ export default function App() {
     return () => {
       controller.abort();
     };
-  }, [accountScopeKey, isCloudPersistenceActive, cloudReloadToken]);
+  }, [accountScopeKey, isCloudPersistenceActive, persistenceScope, cloudReloadToken]);
 
   const handleLoadMoreDocuments = useCallback(async () => {
     if (!isCloudPersistenceActive || !docsHasMore || !docsNextCursor || loadingMoreDocs) return;
@@ -399,6 +520,7 @@ export default function App() {
         limit: CLOUD_PAGE_SIZE,
         cursor: docsNextCursor,
         signal,
+        scope: persistenceScope,
       });
       if (scopeVersionRef.current !== capturedVersion || signal?.aborted) return;
       setDocuments((prev) => appendUniqueCloudPage(prev, page.items));
@@ -415,7 +537,7 @@ export default function App() {
         setLoadingMoreDocs(false);
       }
     }
-  }, [isCloudPersistenceActive, docsHasMore, docsNextCursor, loadingMoreDocs]);
+  }, [isCloudPersistenceActive, persistenceScope, docsHasMore, docsNextCursor, loadingMoreDocs]);
 
   const handleLoadMoreQuestionSets = useCallback(async () => {
     if (!isCloudPersistenceActive || !setsHasMore || !setsNextCursor || loadingMoreSets) return;
@@ -427,6 +549,7 @@ export default function App() {
         limit: CLOUD_PAGE_SIZE,
         cursor: setsNextCursor,
         signal,
+        scope: persistenceScope,
       });
       if (scopeVersionRef.current !== capturedVersion || signal?.aborted) return;
       setQuestionSets((prev) => appendUniqueCloudPage(prev, page.items));
@@ -443,7 +566,7 @@ export default function App() {
         setLoadingMoreSets(false);
       }
     }
-  }, [isCloudPersistenceActive, setsHasMore, setsNextCursor, loadingMoreSets]);
+  }, [isCloudPersistenceActive, persistenceScope, setsHasMore, setsNextCursor, loadingMoreSets]);
 
   const handleLoadMoreSummaries = useCallback(async () => {
     if (
@@ -462,6 +585,7 @@ export default function App() {
         limit: CLOUD_PAGE_SIZE,
         cursor: summariesNextCursor,
         signal,
+        scope: persistenceScope,
       });
       if (scopeVersionRef.current !== capturedVersion || signal?.aborted) return;
       setSummaries((prev) => appendUniqueCloudPage(prev, page.items));
@@ -478,7 +602,13 @@ export default function App() {
         setLoadingMoreSummaries(false);
       }
     }
-  }, [isCloudPersistenceActive, summariesHasMore, summariesNextCursor, loadingMoreSummaries]);
+  }, [
+    isCloudPersistenceActive,
+    persistenceScope,
+    summariesHasMore,
+    summariesNextCursor,
+    loadingMoreSummaries,
+  ]);
 
   const ensureDocumentChunksLoaded = useCallback(
     async (doc: DocumentRecord): Promise<DocumentRecord> => {
@@ -500,7 +630,7 @@ export default function App() {
         return next;
       });
 
-      const task = getCloudDocumentChunks(doc.id, { signal })
+      const task = getCloudDocumentChunks(doc.id, { signal, scope: persistenceScope })
         .then((res) => {
           if (scopeVersionRef.current !== capturedVersion || signal?.aborted) {
             throw new Error('Account scope changed while loading document chunks.');
@@ -538,7 +668,7 @@ export default function App() {
       hydratingChunksMapRef.current.set(doc.id, task);
       return task;
     },
-    [isCloudPersistenceActive],
+    [isCloudPersistenceActive, persistenceScope],
   );
 
   const handlePreviewDocument = useCallback(
@@ -573,8 +703,8 @@ export default function App() {
     setQuestionSets([]);
     setSummaries([]);
     setRecentActivity([]);
-    navigate('/login');
-  }, [authLogout, navigate]);
+    navigate(authEnabled ? '/login' : '/');
+  }, [authEnabled, authLogout, navigate]);
 
   // Scope documents, question sets, and summaries strictly to the active profile
   const studentDocuments = useMemo(
@@ -592,10 +722,14 @@ export default function App() {
     [summaries, profile],
   );
 
-  // Count non-demonstration PDFs uploaded by the student in the workspace
+  // Count non-demonstration PDFs uploaded by the student in the workspace (combined with server monthly count)
   const monthlyUploadedCount = useMemo(
-    () => studentDocuments.filter((doc) => !doc.isDemonstrationData).length,
-    [studentDocuments],
+    () =>
+      Math.max(
+        countNonDemoDocuments(studentDocuments),
+        serverUsage?.usage.uploadsUsed ?? 0,
+      ),
+    [studentDocuments, serverUsage?.usage.uploadsUsed],
   );
 
   const handleOpenGenerateModal = (docId?: string) => {
@@ -633,7 +767,7 @@ export default function App() {
     if (isCloudPersistenceActive && !doc.isDemonstrationData) {
       const capturedVersion = scopeVersionRef.current;
       const signal = cloudAbortRef.current?.signal;
-      void saveCloudDocument(doc, { signal })
+      void saveCloudDocument(doc, { signal, scope: persistenceScope })
         .then(({ document: savedMeta, chunkCount }) => {
           if (scopeVersionRef.current !== capturedVersion || signal?.aborted) return;
           setDocuments((prev) =>
@@ -660,13 +794,14 @@ export default function App() {
                 }
               : prev,
           );
+          refreshServerUsage();
         })
         .catch((error) => {
           if (scopeVersionRef.current === capturedVersion && !signal?.aborted) {
             setCloudSyncError(
               error instanceof Error
-                ? `Uploaded locally, but cloud sync failed: ${error.message}`
-                : 'Uploaded locally, but failed to save document to Firestore.',
+                ? `Uploaded locally, but workspace save failed: ${error.message}`
+                : 'Uploaded locally, but failed to save document to your session workspace.',
             );
           }
         });
@@ -696,7 +831,7 @@ export default function App() {
     if (isCloudPersistenceActive) {
       const capturedVersion = scopeVersionRef.current;
       const signal = cloudAbortRef.current?.signal;
-      void saveCloudQuestionSet(scopedSet, { signal })
+      void saveCloudQuestionSet(scopedSet, { signal, scope: persistenceScope })
         .then(({ questionSet: savedSet }) => {
           if (scopeVersionRef.current !== capturedVersion || signal?.aborted) return;
           const syncedSet: QuestionSet = {
@@ -714,8 +849,8 @@ export default function App() {
           if (scopeVersionRef.current === capturedVersion && !signal?.aborted) {
             setCloudSyncError(
               error instanceof Error
-                ? `Generated OBJ set, but failed to save to cloud: ${error.message}`
-                : 'Generated OBJ set, but failed to save to Firestore.',
+                ? `Generated OBJ set, but failed to save: ${error.message}`
+                : 'Generated OBJ set, but failed to save to your workspace.',
             );
           }
         });
@@ -745,7 +880,7 @@ export default function App() {
     if (isCloudPersistenceActive) {
       const capturedVersion = scopeVersionRef.current;
       const signal = cloudAbortRef.current?.signal;
-      void saveCloudQuestionSet(scopedSet, { signal })
+      void saveCloudQuestionSet(scopedSet, { signal, scope: persistenceScope })
         .then(({ questionSet: savedSet }) => {
           if (scopeVersionRef.current !== capturedVersion || signal?.aborted) return;
           const syncedSet: QuestionSet = {
@@ -763,8 +898,8 @@ export default function App() {
           if (scopeVersionRef.current === capturedVersion && !signal?.aborted) {
             setCloudSyncError(
               error instanceof Error
-                ? `Generated Theory set, but failed to save to cloud: ${error.message}`
-                : 'Generated Theory set, but failed to save to Firestore.',
+                ? `Generated Theory set, but failed to save: ${error.message}`
+                : 'Generated Theory set, but failed to save to your workspace.',
             );
           }
         });
@@ -781,15 +916,15 @@ export default function App() {
     if (isCloudPersistenceActive && targetDoc && !targetDoc.isDemonstrationData) {
       const capturedVersion = scopeVersionRef.current;
       const signal = cloudAbortRef.current?.signal;
-      void deleteCloudDocument(id, { signal }).catch((error) => {
+      void deleteCloudDocument(id, { signal, scope: persistenceScope }).catch((error) => {
         if (scopeVersionRef.current === capturedVersion && !signal?.aborted) {
           setDocuments((prev) =>
             prev.some((d) => d.id === targetDoc.id) ? prev : [targetDoc, ...prev],
           );
           setCloudSyncError(
             error instanceof Error
-              ? `Could not delete document from cloud: ${error.message}`
-              : 'Could not delete document from Firestore.',
+              ? `Could not delete document from workspace: ${error.message}`
+              : 'Could not delete document from your workspace.',
           );
         }
       });
@@ -806,15 +941,15 @@ export default function App() {
     if (isCloudPersistenceActive && targetSet && !targetSet.isDemonstrationData) {
       const capturedVersion = scopeVersionRef.current;
       const signal = cloudAbortRef.current?.signal;
-      void deleteCloudQuestionSet(id, { signal }).catch((error) => {
+      void deleteCloudQuestionSet(id, { signal, scope: persistenceScope }).catch((error) => {
         if (scopeVersionRef.current === capturedVersion && !signal?.aborted) {
           setQuestionSets((prev) =>
             prev.some((s) => s.id === targetSet.id) ? prev : [targetSet, ...prev],
           );
           setCloudSyncError(
             error instanceof Error
-              ? `Could not delete question set from cloud: ${error.message}`
-              : 'Could not delete question set from Firestore.',
+              ? `Could not delete question set from workspace: ${error.message}`
+              : 'Could not delete question set from your workspace.',
           );
         }
       });
@@ -844,7 +979,7 @@ export default function App() {
     if (isCloudPersistenceActive) {
       const capturedVersion = scopeVersionRef.current;
       const signal = cloudAbortRef.current?.signal;
-      void saveCloudSummary(scopedSummary, { signal })
+      void saveCloudSummary(scopedSummary, { signal, scope: persistenceScope })
         .then(({ summary: savedSummary }) => {
           if (scopeVersionRef.current !== capturedVersion || signal?.aborted) return;
           const syncedSummary: SummaryRecord = {
@@ -859,8 +994,8 @@ export default function App() {
           if (scopeVersionRef.current === capturedVersion && !signal?.aborted) {
             setCloudSyncError(
               error instanceof Error
-                ? `Summary generated, but failed to save to cloud: ${error.message}`
-                : 'Summary generated, but failed to save to Firestore.',
+                ? `Summary generated, but failed to save: ${error.message}`
+                : 'Summary generated, but failed to save to your workspace.',
             );
           }
         });
@@ -877,15 +1012,15 @@ export default function App() {
     if (isCloudPersistenceActive && targetSummary && !targetSummary.isDemonstrationData) {
       const capturedVersion = scopeVersionRef.current;
       const signal = cloudAbortRef.current?.signal;
-      void deleteCloudSummary(id, { signal }).catch((error) => {
+      void deleteCloudSummary(id, { signal, scope: persistenceScope }).catch((error) => {
         if (scopeVersionRef.current === capturedVersion && !signal?.aborted) {
           setSummaries((prev) =>
             prev.some((s) => s.id === targetSummary.id) ? prev : [targetSummary, ...prev],
           );
           setCloudSyncError(
             error instanceof Error
-              ? `Could not delete summary from cloud: ${error.message}`
-              : 'Could not delete summary from Firestore.',
+              ? `Could not delete summary from workspace: ${error.message}`
+              : 'Could not delete summary from your workspace.',
           );
         }
       });
@@ -906,7 +1041,7 @@ export default function App() {
     ) {
       const capturedVersion = scopeVersionRef.current;
       const signal = cloudAbortRef.current?.signal;
-      void saveCloudQuestionSet(updated, { signal })
+      void saveCloudQuestionSet(updated, { signal, scope: persistenceScope })
         .then(({ questionSet: savedSet }) => {
           if (scopeVersionRef.current !== capturedVersion || signal?.aborted) return;
           const syncedSet: QuestionSet = {
@@ -924,8 +1059,8 @@ export default function App() {
           if (scopeVersionRef.current === capturedVersion && !signal?.aborted) {
             setCloudSyncError(
               error instanceof Error
-                ? `Updated set locally, but cloud sync failed: ${error.message}`
-                : 'Updated set locally, but failed to save changes to Firestore.',
+                ? `Updated set locally, but workspace save failed: ${error.message}`
+                : 'Updated set locally, but failed to save changes to your workspace.',
             );
           }
         });
@@ -957,7 +1092,7 @@ export default function App() {
         metadata: response.metadata,
         updatedQuestionSet: updatedSet,
       },
-      { signal },
+      { signal, scope: persistenceScope },
     )
       .then(({ questionSet: savedSet }) => {
         if (scopeVersionRef.current !== capturedVersion || signal?.aborted) return;
@@ -978,8 +1113,8 @@ export default function App() {
         if (scopeVersionRef.current === capturedVersion && !signal?.aborted) {
           setCloudSyncError(
             error instanceof Error
-              ? `Verification finished, but cloud save failed: ${error.message}`
-              : 'Verification finished, but failed to save verification record to Firestore.',
+              ? `Verification finished, but workspace save failed: ${error.message}`
+              : 'Verification finished, but failed to save verification record to your workspace.',
           );
         }
       });
@@ -1008,30 +1143,32 @@ export default function App() {
     return studentDocuments.find((doc) => doc.id === selectedQuestionSet.documentId) ?? null;
   }, [selectedQuestionSet, studentDocuments]);
 
-  if (route === '/') {
+  if (route === '/' || (!authEnabled && isAuthRoute(route))) {
     return (
       <LandingPage
         theme={theme}
         onToggleTheme={toggleTheme}
         onNavigate={navigate}
         limits={limits}
+        authEnabled={authEnabled}
+        authRedirectNotice={redirectedFromAuth}
       />
     );
   }
 
-  if (route === '/login') {
+  if (authEnabled && route === '/login') {
     return (
       <LoginPage theme={theme} onToggleTheme={toggleTheme} onNavigate={navigate} />
     );
   }
 
-  if (route === '/register') {
+  if (authEnabled && route === '/register') {
     return (
       <RegisterPage theme={theme} onToggleTheme={toggleTheme} onNavigate={navigate} />
     );
   }
 
-  if (route === '/forgot-password') {
+  if (authEnabled && route === '/forgot-password') {
     return (
       <ForgotPasswordPage
         theme={theme}
@@ -1046,8 +1183,10 @@ export default function App() {
     { title: string; subtitle: string }
   > = {
     '/dashboard': {
-      title: 'Student Dashboard',
-      subtitle: `${profile.universityName} · ExamForge Workspace`,
+      title: isAuthenticated ? 'Student Dashboard' : DEMO_WORKSPACE_NAME,
+      subtitle: isAuthenticated
+        ? `${profile.universityName} · ExamForge Workspace`
+        : `${profile.universityName} · ${DEMO_WORKSPACE_NAME} Demo Workspace`,
     },
     '/documents': {
       title: 'PDF Documents',
@@ -1088,6 +1227,7 @@ export default function App() {
         onNavigate={navigate}
         profile={profile}
         isAuthenticated={isAuthenticated}
+        authEnabled={authEnabled}
         authEmail={authUser?.email ?? null}
         onLogout={handleLogout}
         headerAction={
@@ -1103,6 +1243,22 @@ export default function App() {
           ) : undefined
         }
       >
+        {guestSessionNotice && !isAuthenticated && (
+          <div
+            role="status"
+            className="mb-6 flex flex-col gap-3 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-xs text-blue-950 sm:flex-row sm:items-center sm:justify-between dark:border-blue-900/60 dark:bg-blue-950/35 dark:text-blue-100"
+          >
+            <span className="leading-relaxed">{guestSessionNotice}</span>
+            <button
+              type="button"
+              onClick={() => setGuestSessionNotice(null)}
+              className="inline-flex min-h-8 shrink-0 items-center rounded-md px-2.5 py-1 text-xs font-medium text-blue-800 hover:bg-blue-100 dark:text-blue-200 dark:hover:bg-blue-900/40"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {cloudSyncError && (
           <div
             role="alert"
@@ -1171,8 +1327,13 @@ export default function App() {
             onDeleteDocument={handleDeleteDocument}
             onRestoreDemoDocuments={() =>
               setDocuments((prev) => [
-                ...DEMO_DOCUMENTS.map((d) => ({ ...d, ownerId: profile.id })),
                 ...prev.filter((d) => !d.isDemonstrationData),
+                ...DEMO_DOCUMENTS.map((d) => ({
+                  ...d,
+                  ownerId: profile.id,
+                  isDemonstrationData: true,
+                  persistenceStatus: 'demonstration' as const,
+                })),
               ])
             }
             onNavigate={navigate}
@@ -1193,7 +1354,17 @@ export default function App() {
             onOpenGenerateModal={() => handleOpenGenerateModal()}
             onOpenGenerateTheoryModal={() => handleOpenGenerateTheoryModal()}
             onDeleteQuestionSet={handleDeleteQuestionSet}
-            onRestoreDemoQuestionSets={() => setQuestionSets(DEMO_QUESTION_SETS)}
+            onRestoreDemoQuestionSets={() =>
+              setQuestionSets((prev) => [
+                ...prev.filter((s) => !s.isDemonstrationData),
+                ...DEMO_QUESTION_SETS.map((s) => ({
+                  ...s,
+                  ownerId: profile.id,
+                  isDemonstrationData: true,
+                  persistenceStatus: 'demonstration' as const,
+                })),
+              ])
+            }
           />
         )}
 
@@ -1215,7 +1386,15 @@ export default function App() {
             onOpenGenerateSummaryModal={handleOpenGenerateSummaryModal}
             onDeleteSummary={handleDeleteSummary}
             onRestoreDemoSummaries={() =>
-              setSummaries(DEMO_SUMMARIES.map((s) => ({ ...s, ownerId: profile.id })))
+              setSummaries((prev) => [
+                ...prev.filter((s) => !s.isDemonstrationData),
+                ...DEMO_SUMMARIES.map((s) => ({
+                  ...s,
+                  ownerId: profile.id,
+                  isDemonstrationData: true,
+                  persistenceStatus: 'demonstration' as const,
+                })),
+              ])
             }
           />
         )}
@@ -1233,7 +1412,9 @@ export default function App() {
             authStatus={authStatus}
             authEmail={authUser?.email ?? null}
             isFirebaseClientConfigured={isFirebaseConfigured}
+            authEnabled={authEnabled}
             onLogout={handleLogout}
+            onResetGuestSession={handleResetGuestSession}
             onNavigate={navigate}
           />
         )}

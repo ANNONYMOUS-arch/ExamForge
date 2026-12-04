@@ -1,14 +1,26 @@
 import crypto from 'node:crypto';
 import type { Request, Response } from 'express';
+import { getAdminAccessConfig } from '../config/usageLimits';
+import {
+  createInMemoryCloudPersistenceClient,
+  GuestSessionStore,
+} from './guestSessionStore';
 
-const ANON_COOKIE_NAME = 'ef_anon_session';
-// Process-scoped fallback secret when EXAMFORGE_SESSION_SECRET is not set (never written to disk)
+export const GUEST_COOKIE_NAME = 'ef_guest_session';
+export const GUEST_FALLBACK_HEADER = 'x-guest-session';
+
+// Process-scoped fallback secret only for legacy signSessionToken helpers if called directly.
 const PROCESS_FALLBACK_SECRET = crypto.randomBytes(32);
 
 export interface ResolvedUserIdentity {
   userId: string;
   isAuthenticated: boolean;
-  authMode: 'firebase_bearer' | 'signed_anon_cookie' | 'ip_bound_anon';
+  authMode: 'firebase_bearer' | 'signed_anon_cookie' | 'guest_token';
+  sessionId?: string;
+  expiresAt?: string;
+  fallbackToken?: string;
+  fallbackExpiresAt?: string;
+  cookieAuthenticated?: boolean;
 }
 
 export type FirebaseTokenVerifier = (idToken: string) => Promise<{ uid: string } | null>;
@@ -27,6 +39,14 @@ export class IdentityVerificationError extends Error {
     this.httpStatus = httpStatus;
     this.code = code;
   }
+}
+
+let defaultFallbackStore: GuestSessionStore | null = null;
+function getDefaultFallbackStore(): GuestSessionStore {
+  if (!defaultFallbackStore) {
+    defaultFallbackStore = new GuestSessionStore(createInMemoryCloudPersistenceClient());
+  }
+  return defaultFallbackStore;
 }
 
 function getSessionSecret(): Buffer | string {
@@ -67,7 +87,7 @@ export function verifySignedSessionToken(token: string | undefined): string | nu
   return sessionId;
 }
 
-function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+export function parseCookies(cookieHeader: string | undefined): Record<string, string> {
   const out: Record<string, string> = {};
   if (!cookieHeader) return out;
   for (const part of cookieHeader.split(';')) {
@@ -75,21 +95,15 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
     if (eq <= 0) continue;
     const key = part.slice(0, eq).trim();
     const val = part.slice(eq + 1).trim();
-    if (key) out[key] = decodeURIComponent(val);
+    if (key) {
+      try {
+        out[key] = decodeURIComponent(val);
+      } catch {
+        out[key] = val;
+      }
+    }
   }
   return out;
-}
-
-function normalizeClientIp(req: Pick<Request, 'ip' | 'headers'>): string {
-  const forwarded = req.headers['x-forwarded-for'];
-  const firstForwarded =
-    typeof forwarded === 'string'
-      ? forwarded.split(',')[0]?.trim()
-      : Array.isArray(forwarded)
-        ? forwarded[0]?.trim()
-        : undefined;
-  const raw = firstForwarded || req.ip || 'unknown';
-  return crypto.createHash('sha256').update(raw).digest('hex').slice(0, 16);
 }
 
 export function parseAllowedOrigins(
@@ -112,7 +126,7 @@ export function parseAllowedOrigins(
   return out;
 }
 
-function isSameOriginBrowserRequest(
+export function isSameOriginBrowserRequest(
   req: Pick<Request, 'headers'>,
   allowedOrigins?: ReadonlySet<string>,
 ): boolean {
@@ -134,19 +148,85 @@ function isSameOriginBrowserRequest(
   }
 }
 
+function appendSetCookieHeader(
+  res: Pick<Response, 'setHeader' | 'getHeader'>,
+  cookieValue: string,
+): void {
+  const existingSetCookie = res.getHeader('Set-Cookie');
+  if (Array.isArray(existingSetCookie)) {
+    res.setHeader('Set-Cookie', [...existingSetCookie, cookieValue]);
+  } else if (typeof existingSetCookie === 'string') {
+    res.setHeader('Set-Cookie', [existingSetCookie, cookieValue]);
+  } else {
+    res.setHeader('Set-Cookie', cookieValue);
+  }
+}
+
+function buildGuestCookieAttributes(
+  req: Pick<Request, 'headers' | 'secure'>,
+  token: string,
+  maxAgeSeconds: number,
+): string {
+  const isHttps =
+    Boolean(req.secure) ||
+    String(req.headers['x-forwarded-proto'] ?? '').split(',')[0]?.trim() === 'https';
+  return isHttps
+    ? `${GUEST_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${maxAgeSeconds}`
+    : `${GUEST_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}`;
+}
+
+export function clearGuestSessionCookie(
+  req: Pick<Request, 'headers' | 'secure'>,
+  res: Pick<Response, 'setHeader' | 'getHeader'>,
+): void {
+  appendSetCookieHeader(res, buildGuestCookieAttributes(req, '', 0));
+}
+
+function mapVerificationFailure(
+  reason: 'missing' | 'malformed' | 'not_found' | 'revoked' | 'expired' | 'invalid_credential' | undefined,
+): IdentityVerificationError {
+  switch (reason) {
+    case 'revoked':
+      return new IdentityVerificationError(
+        'This Abdullahi demo workspace session has been revoked. Refresh or start a new demo session to continue.',
+        401,
+        'GUEST_SESSION_REVOKED',
+      );
+    case 'expired':
+      return new IdentityVerificationError(
+        'Your Abdullahi demo workspace session expired after inactivity. Start a fresh demo session to continue.',
+        401,
+        'GUEST_SESSION_EXPIRED',
+      );
+    default:
+      return new IdentityVerificationError(
+        'Invalid or unrecognized guest workspace session credential.',
+        401,
+        'INVALID_GUEST_SESSION',
+      );
+  }
+}
+
+export interface ResolveIdentityOptions {
+  verifyFirebaseToken?: FirebaseTokenVerifier;
+  allowedOrigins?: string | Array<string | undefined>;
+  guestSessionStore?: GuestSessionStore;
+  allowCreateGuestSession?: boolean;
+  rotateFallback?: boolean;
+  guestCookieTtlSeconds?: number;
+}
+
 /**
- * Resolves a server-authoritative user identity without trusting client-supplied `body.userId`.
- * - If a Bearer token is supplied, requires a valid verified Firebase ID token (throws 401 otherwise).
- * - Otherwise binds anonymous/preview requests to an HMAC-signed HttpOnly session cookie (or IP-hashed bucket
- *   if cookies are stripped) so rotating `body.userId` in browser requests cannot bypass usage quotas.
+ * Resolves a server-authoritative user identity without trusting client-supplied `body.userId`
+ * or unsigned guest identifiers.
+ * - Bearer tokens always require verified Firebase ID tokens (never downgraded to guest).
+ * - Guest visitors receive independent CSPRNG session IDs stored server-side via GuestSessionStore
+ *   with HttpOnly cookies (`ef_guest_session`) and optional cross-origin signed fallback (`X-Guest-Session`).
  */
 export async function resolveServerUserIdentity(
   req: Pick<Request, 'headers' | 'ip' | 'secure'>,
   res?: Pick<Response, 'setHeader' | 'getHeader'>,
-  options: {
-    verifyFirebaseToken?: FirebaseTokenVerifier;
-    allowedOrigins?: string | Array<string | undefined>;
-  } = {},
+  options: ResolveIdentityOptions = {},
 ): Promise<ResolvedUserIdentity> {
   const allowedOriginsSet = parseAllowedOrigins(
     options.allowedOrigins ?? [process.env.ALLOWED_ORIGIN, process.env.APP_URL],
@@ -183,48 +263,169 @@ export async function resolveServerUserIdentity(
     };
   }
 
+  if (!isSameOriginBrowserRequest(req, allowedOriginsSet)) {
+    throw new IdentityVerificationError('Cross-origin session request rejected.');
+  }
+
+  const store = options.guestSessionStore ?? getDefaultFallbackStore();
   const cookies = parseCookies(
     typeof req.headers.cookie === 'string' ? req.headers.cookie : undefined,
   );
-  const existingSessionId = verifySignedSessionToken(cookies[ANON_COOKIE_NAME]);
+  const rawCookieToken = cookies[GUEST_COOKIE_NAME];
+  const rawFallbackHeader = req.headers[GUEST_FALLBACK_HEADER];
+  const rawFallbackToken =
+    typeof rawFallbackHeader === 'string'
+      ? rawFallbackHeader.trim()
+      : Array.isArray(rawFallbackHeader)
+        ? rawFallbackHeader[0]?.trim()
+        : undefined;
 
-  if (existingSessionId) {
-    if (!isSameOriginBrowserRequest(req, allowedOriginsSet)) {
-      throw new IdentityVerificationError('Cross-origin session request rejected.');
+  if (rawCookieToken) {
+    const verifiedCookie = await store.verifyCookieToken(rawCookieToken);
+    if (verifiedCookie.valid && verifiedCookie.record) {
+      return {
+        userId: verifiedCookie.record.sessionId,
+        isAuthenticated: false,
+        authMode: 'signed_anon_cookie',
+        sessionId: verifiedCookie.record.sessionId,
+        expiresAt: verifiedCookie.record.expiresAt,
+        cookieAuthenticated: true,
+      };
     }
-    return {
-      userId: `anon:${existingSessionId}`,
-      isAuthenticated: false,
-      authMode: 'signed_anon_cookie',
-    };
+    if (!rawFallbackToken) {
+      if (res && (verifiedCookie.reason === 'expired' || verifiedCookie.reason === 'revoked')) {
+        clearGuestSessionCookie(req, res);
+      }
+      throw mapVerificationFailure(verifiedCookie.reason);
+    }
   }
 
-  // First request (or client stripping cookies): derive deterministic IP-bound anonymous ID
-  // so dropping cookies on every request cannot mint unlimited fresh monthly quotas.
-  const ipHash = normalizeClientIp(req);
-  const issuedSessionId = `ip_${ipHash}`;
-
-  if (res) {
-    const signed = signSessionToken(issuedSessionId);
-    const isHttps =
-      Boolean(req.secure) || req.headers['x-forwarded-proto'] === 'https';
-    const cookieAttrs = isHttps
-      ? `${ANON_COOKIE_NAME}=${encodeURIComponent(signed)}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=2592000`
-      : `${ANON_COOKIE_NAME}=${encodeURIComponent(signed)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`;
-
-    const existingSetCookie = res.getHeader('Set-Cookie');
-    if (Array.isArray(existingSetCookie)) {
-      res.setHeader('Set-Cookie', [...existingSetCookie, cookieAttrs]);
-    } else if (typeof existingSetCookie === 'string') {
-      res.setHeader('Set-Cookie', [existingSetCookie, cookieAttrs]);
-    } else {
-      res.setHeader('Set-Cookie', cookieAttrs);
+  if (rawFallbackToken) {
+    const verifiedFallback = await store.verifyFallbackToken(rawFallbackToken, {
+      rotate: Boolean(options.rotateFallback),
+    });
+    if (verifiedFallback.valid && verifiedFallback.record) {
+      if (res && verifiedFallback.rotatedFallback) {
+        res.setHeader('X-Rotated-Guest-Session', verifiedFallback.rotatedFallback.fallbackToken);
+        res.setHeader('X-Guest-Session-Expires', verifiedFallback.rotatedFallback.fallbackExpiresAt);
+      }
+      return {
+        userId: verifiedFallback.record.sessionId,
+        isAuthenticated: false,
+        authMode: 'guest_token',
+        sessionId: verifiedFallback.record.sessionId,
+        expiresAt: verifiedFallback.record.expiresAt,
+        fallbackToken: verifiedFallback.rotatedFallback?.fallbackToken,
+        fallbackExpiresAt: verifiedFallback.rotatedFallback?.fallbackExpiresAt,
+        cookieAuthenticated: false,
+      };
     }
+    throw mapVerificationFailure(verifiedFallback.reason);
+  }
+
+  if (options.allowCreateGuestSession === false) {
+    throw new IdentityVerificationError(
+      'An active guest workspace session is required for this operation.',
+      401,
+      'GUEST_SESSION_REQUIRED',
+    );
+  }
+
+  const issued = await store.createSession();
+  const maxAgeSeconds = Math.max(
+    60,
+    Math.round(options.guestCookieTtlSeconds ?? 24 * 60 * 60),
+  );
+  if (res) {
+    appendSetCookieHeader(res, buildGuestCookieAttributes(req, issued.cookieToken, maxAgeSeconds));
   }
 
   return {
-    userId: `anon:${issuedSessionId}`,
+    userId: issued.record.sessionId,
     isAuthenticated: false,
-    authMode: 'ip_bound_anon',
+    authMode: 'signed_anon_cookie',
+    sessionId: issued.record.sessionId,
+    expiresAt: issued.record.expiresAt,
+    fallbackToken: issued.fallbackToken,
+    fallbackExpiresAt: issued.fallbackExpiresAt,
+    cookieAuthenticated: false,
   };
+}
+
+export async function requireAdminAccess(
+  req: Pick<Request, 'headers'>,
+  envMap: Record<string, string | undefined> = process.env,
+  verifyFirebaseToken?: FirebaseTokenVerifier,
+): Promise<{ adminType: 'admin_token' | 'firebase_admin_uid'; actorId: string }> {
+  const adminConfig = getAdminAccessConfig(envMap);
+  const rawAdminHeader = req.headers['x-admin-token'];
+  const providedAdminToken =
+    typeof rawAdminHeader === 'string'
+      ? rawAdminHeader.trim()
+      : Array.isArray(rawAdminHeader)
+        ? rawAdminHeader[0]?.trim()
+        : '';
+
+  if (providedAdminToken) {
+    if (!adminConfig.adminToken) {
+      throw new IdentityVerificationError(
+        'Administrator privileges are required to access diagnostic or maintenance endpoints.',
+        403,
+        'ADMIN_ACCESS_REQUIRED',
+      );
+    }
+    const providedBuf = Buffer.from(providedAdminToken, 'utf8');
+    const expectedBuf = Buffer.from(adminConfig.adminToken, 'utf8');
+    if (
+      providedBuf.length === expectedBuf.length &&
+      crypto.timingSafeEqual(providedBuf, expectedBuf)
+    ) {
+      return { adminType: 'admin_token', actorId: 'admin-token' };
+    }
+    throw new IdentityVerificationError(
+      'Invalid administrator token.',
+      403,
+      'ADMIN_ACCESS_REQUIRED',
+    );
+  }
+
+  const authHeader =
+    typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
+  if (/^bearer(?:\s+|$)/i.test(authHeader)) {
+    const idToken = authHeader.slice(6).trim();
+    if (!idToken || !verifyFirebaseToken) {
+      throw new IdentityVerificationError(
+        'Administrator authentication token could not be verified.',
+        401,
+        'AUTHENTICATION_FAILED',
+      );
+    }
+    let verified: { uid: string } | null = null;
+    try {
+      verified = await verifyFirebaseToken(idToken);
+    } catch {
+      verified = null;
+    }
+    if (!verified?.uid) {
+      throw new IdentityVerificationError(
+        'Invalid or expired administrator authentication token.',
+        401,
+        'AUTHENTICATION_FAILED',
+      );
+    }
+    if (!adminConfig.adminUids.has(verified.uid)) {
+      throw new IdentityVerificationError(
+        'Your account does not have administrator privileges for this endpoint.',
+        403,
+        'ADMIN_ACCESS_REQUIRED',
+      );
+    }
+    return { adminType: 'firebase_admin_uid', actorId: verified.uid };
+  }
+
+  throw new IdentityVerificationError(
+    'Administrator credentials are required to access this endpoint.',
+    401,
+    'ADMIN_ACCESS_REQUIRED',
+  );
 }
